@@ -69,11 +69,58 @@ def test_run_dnsx_skips_unresolved_and_malformed_lines(monkeypatch):
 def test_run_httpx_parses_json_lines_and_prefers_input_field(monkeypatch):
     monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
     out = ('{"input":"a.example.com","host":"1.2.3.4:443","url":"https://a.example.com",'
-          '"status_code":200,"title":"Home","webserver":"nginx","tech":["nginx","PHP"]}\n')
+          '"status_code":200,"title":"Home","webserver":"nginx","tech":["nginx","PHP"],'
+          '"a":["1.2.3.4"],"tls":{"subject_an":["a.example.com","www.a.example.com"]}}\n')
     monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: _Result(out))
     live = runners.run_httpx({"a.example.com"})
     assert live == {"a.example.com": {"url": "https://a.example.com", "status_code": 200,
-                                       "title": "Home", "webserver": "nginx", "tech": ["nginx", "PHP"]}}
+                                       "title": "Home", "webserver": "nginx", "tech": ["nginx", "PHP"],
+                                       "ips": ["1.2.3.4"],
+                                       "tls_sans": ["a.example.com", "www.a.example.com"]}}
+
+
+def test_run_httpx_defaults_to_tls_grab(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"})
+    assert "-tls-grab" in captured["cmd"]
+    assert "-ports" not in captured["cmd"]
+
+
+def test_run_httpx_extra_ports_passed_through(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"}, extra_ports="8443,9443")
+    assert "-ports" in captured["cmd"]
+    ports_arg = captured["cmd"][captured["cmd"].index("-ports") + 1]
+    # httpx's -ports REPLACES the default 80/443 rather than adding to them (verified live) —
+    # the defaults must be spelled out explicitly so extra_ports only ever adds.
+    assert ports_arg == "http:80,https:443,8443,9443"
+
+
+def test_run_httpx_tls_grab_can_be_disabled(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"}, tls_grab=False)
+    assert "-tls-grab" not in captured["cmd"]
 
 
 def test_run_httpx_missing_binary_raises(monkeypatch):

@@ -122,3 +122,42 @@ def test_ensure_tool_known_names_match_table():
         spec, binary, strategy, hint = deps.TOOLS[name]
         assert strategy in ("brew", "go")
         assert binary and hint
+
+
+def test_has_module_true_for_stdlib_module():
+    assert deps.has_module("json") is True
+
+
+def test_has_module_false_for_nonexistent_module():
+    assert deps.has_module("definitely_not_a_real_module_xyz") is False
+
+
+def test_ensure_python_package_skips_install_when_already_importable(monkeypatch):
+    monkeypatch.setattr(deps, "has_module", lambda m: True)
+    calls = []
+    monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: calls.append(a))
+    assert deps.ensure_python_package("dnstwist") is True
+    assert calls == []
+
+
+def test_ensure_python_package_installs_with_pip_name(monkeypatch):
+    state = {"installed": False}
+    monkeypatch.setattr(deps, "has_module", lambda m: state["installed"])
+
+    def fake_run(cmd, **k):
+        assert cmd[-2:] == ["pip", "install"][-2:] or "pip" in cmd
+        assert cmd[-1] == "dnspython"
+        state["installed"] = True
+
+    monkeypatch.setattr(deps.subprocess, "run", fake_run)
+    assert deps.ensure_python_package("dns", pip_name="dnspython") is True
+
+
+def test_ensure_python_package_false_on_install_failure(monkeypatch):
+    monkeypatch.setattr(deps, "has_module", lambda m: False)
+
+    def boom(*a, **k):
+        raise OSError("no network")
+
+    monkeypatch.setattr(deps.subprocess, "run", boom)
+    assert deps.ensure_python_package("dnstwist") is False

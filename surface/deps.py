@@ -6,9 +6,11 @@ a second strategy for tools that only ship as `go install` targets (no brew form
 from __future__ import annotations
 
 import functools
+import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -104,3 +106,21 @@ def ensure_tool(name: str, timeout: int = 240) -> tuple[bool, str]:
     else:
         ok = install_via_brew(spec, binary, timeout=timeout)
     return ok, hint
+
+
+def has_module(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
+def ensure_python_package(module: str, pip_name: str | None = None, timeout: int = 120) -> bool:
+    """Make sure a pure-Python optional dependency (dnstwist, dnspython, ...) is importable,
+    installing it with pip into the current interpreter if it's missing."""
+    if has_module(module):
+        return True
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", pip_name or module],
+                       capture_output=True, timeout=timeout)
+    except Exception:
+        return False
+    importlib.invalidate_caches()
+    return has_module(module)

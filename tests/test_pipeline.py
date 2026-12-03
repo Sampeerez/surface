@@ -1,9 +1,30 @@
-"""Tests for surface.pipeline: discovery orchestration, all external tools mocked."""
+"""Tests for surface.pipeline: discovery orchestration, every external call mocked."""
 from __future__ import annotations
 
-from surface import deps, pipeline
+import pytest
+
+from surface import deps, permutations, pipeline
 from surface.pipeline import HostRecord, discover, normalize_target
 from surface.runners import ToolUnavailable
+from surface.scope import ScopeFilter
+
+
+@pytest.fixture(autouse=True)
+def _quiet_stages(monkeypatch):
+    """Every pipeline stage defaults to a harmless no-op so each test only has to mock what it
+    actually cares about — otherwise every test would need to stub all seven collectors."""
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_subfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.wayback, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.crtsh, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.zonetransfer, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: [])
+    monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
+                        lambda domain, words, timeout, skip=None: {})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {})
+    monkeypatch.setattr(pipeline.runners, "run_httpx", lambda hosts, timeout, **k: {})
+    monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [])
 
 
 def test_normalize_target_ip():
@@ -26,6 +47,7 @@ def test_host_record_to_dict_shape():
     assert d["sources"] == ["assetfinder", "wayback"]
     assert d["resolved"] is True
     assert d["live"]["status_code"] == 200
+    assert d["wildcard_match"] is False
 
 
 def test_discover_merges_sources_filters_to_domain_and_resolves(monkeypatch):
@@ -39,12 +61,13 @@ def test_discover_merges_sources_filters_to_domain_and_resolves(monkeypatch):
                         lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts
                                                 if h in {"sub1.example.com", "sub2.example.com"}})
     monkeypatch.setattr(pipeline.runners, "run_httpx",
-                        lambda hosts, timeout: {"sub1.example.com":
-                                                {"url": "https://sub1.example.com", "status_code": 200,
-                                                 "title": "Home", "webserver": "nginx", "tech": []}}
+                        lambda hosts, timeout, **k: {"sub1.example.com":
+                                                     {"url": "https://sub1.example.com", "status_code": 200,
+                                                      "title": "Home", "webserver": "nginx", "tech": [],
+                                                      "ips": ["1.2.3.4"], "tls_sans": []}}
                         if "sub1.example.com" in hosts else {})
 
-    result = discover("example.com", use_wayback=True)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
 
     by_host = {h.host: h for h in result.hosts}
     assert "unrelated.com" not in by_host
@@ -67,9 +90,11 @@ def test_discover_ip_target_skips_subdomain_enum(monkeypatch):
     monkeypatch.setattr(pipeline.wayback, "hostnames_for_domain",
                         lambda *a, **k: calls.update(wayback=True) or set())
     monkeypatch.setattr(pipeline.runners, "run_httpx",
-                        lambda hosts, timeout: {"93.184.216.34": {"url": "https://93.184.216.34",
-                                                                   "status_code": 200, "title": None,
-                                                                   "webserver": None, "tech": []}})
+                        lambda hosts, timeout, **k: {"93.184.216.34": {"url": "https://93.184.216.34",
+                                                                        "status_code": 200, "title": None,
+                                                                        "webserver": None, "tech": [],
+                                                                        "ips": ["93.184.216.34"],
+                                                                        "tls_sans": []}})
 
     result = discover("93.184.216.34")
 
@@ -85,15 +110,20 @@ def test_discover_records_skipped_tool_with_manual_hint(monkeypatch):
         raise ToolUnavailable("assetfinder")
 
     monkeypatch.setattr(pipeline.runners, "run_assetfinder", boom)
-    monkeypatch.setattr(pipeline.runners, "run_subfinder", lambda domain, timeout: set())
-    monkeypatch.setattr(pipeline.wayback, "hostnames_for_domain", lambda domain, timeout: set())
-    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {})
-    monkeypatch.setattr(pipeline.runners, "run_httpx", lambda hosts, timeout: {})
 
-    result = discover("example.com")
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
 
     assert "assetfinder" in result.skipped_tools
     assert result.skipped_tools["assetfinder"] == deps.TOOLS["assetfinder"][3]
+
+
+def test_discover_missing_python_package_gets_pip_hint(monkeypatch):
+    def boom(domain, timeout):
+        raise ToolUnavailable("dnspython")
+
+    monkeypatch.setattr(pipeline.zonetransfer, "hostnames_for_domain", boom)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert result.skipped_tools["dnspython"] == "pip install dnspython"
 
 
 def test_discovery_result_to_dict_counts():
@@ -106,3 +136,162 @@ def test_discovery_result_to_dict_counts():
     assert d["total_hosts"] == 2
     assert d["resolved"] == 1
     assert d["live"] == 1
+    assert d["sibling_domains"] == []
+    assert d["wildcard_ips"] == []
+
+
+def test_discover_bruteforce_hit_is_merged_and_sourced(monkeypatch):
+    monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["admin"])
+    monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
+                        lambda domain, words, timeout, skip=None: {"admin.example.com": ["9.9.9.9"]})
+
+    result = discover("example.com", use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["admin.example.com"].sources == ["bruteforce"]
+    assert by_host["admin.example.com"].ips == ["9.9.9.9"]
+    assert by_host["admin.example.com"].wildcard_match is False
+
+
+def test_discover_wildcard_only_bruteforce_hit_is_labeled_not_dropped(monkeypatch):
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["random1", "random2"])
+    monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
+                        lambda domain, words, timeout, skip=None: {
+                            "random1.example.com": ["203.0.113.9"],   # matches the wildcard exactly
+                            "random2.example.com": ["5.5.5.5"],       # does not match -> real finding
+                        })
+
+    result = discover("example.com", use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["random1.example.com"].wildcard_match is True
+    assert by_host["random2.example.com"].wildcard_match is False
+    assert result.wildcard_ips == ["203.0.113.9"]
+
+
+def test_discover_wildcard_match_suppressed_when_also_passively_confirmed(monkeypatch):
+    """A host must never be treated as a low-confidence wildcard artifact if a passive source
+    independently observed the same name — that's corroboration, not a bruteforce false positive."""
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder",
+                        lambda domain, timeout: {"api.example.com"})
+    monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["api"])
+    monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
+                        lambda domain, words, timeout, skip=None: {})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: ({"api.example.com": ["203.0.113.9"]}
+                                                if "api.example.com" in hosts else {}))
+
+    result = discover("example.com", use_permutations=False)
+
+    rec = next(h for h in result.hosts if h.host == "api.example.com")
+    assert rec.sources == ["assetfinder"]
+    assert rec.wildcard_match is False
+
+
+def test_discover_tls_san_second_pass_adds_new_in_scope_host(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"www.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+
+    def fake_httpx(hosts, timeout, **k):
+        out = {}
+        if "www.example.com" in hosts:
+            out["www.example.com"] = {"url": "https://www.example.com", "status_code": 200,
+                                      "title": None, "webserver": None, "tech": [],
+                                      "ips": ["1.2.3.4"], "tls_sans": ["www.example.com", "app.example.com"]}
+        if "app.example.com" in hosts:
+            out["app.example.com"] = {"url": "https://app.example.com", "status_code": 200,
+                                      "title": None, "webserver": None, "tech": [],
+                                      "ips": ["1.2.3.4"], "tls_sans": ["app.example.com"]}
+        return out
+
+    monkeypatch.setattr(pipeline.runners, "run_httpx", fake_httpx)
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert "app.example.com" in by_host
+    assert by_host["app.example.com"].sources == ["tls-sans"]
+    assert by_host["app.example.com"].is_live is True
+
+
+def test_discover_tls_san_ignores_out_of_scope_names(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"www.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"www.example.com":
+                                                     {"url": "https://www.example.com", "status_code": 200,
+                                                      "title": None, "webserver": None, "tech": [],
+                                                      "ips": ["1.2.3.4"],
+                                                      "tls_sans": ["totally-unrelated.com"]}})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert "totally-unrelated.com" not in {h.host for h in result.hosts}
+
+
+def test_discover_applies_scope_exclude_by_glob(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder",
+                        lambda domain, timeout: {"old.example.com", "api.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      scope=ScopeFilter(exclude=["old.*"]))
+
+    hosts = {h.host for h in result.hosts}
+    assert "old.example.com" not in hosts
+    assert "api.example.com" in hosts
+
+
+def test_discover_applies_scope_exclude_by_cidr(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder",
+                        lambda domain, timeout: {"a.example.com", "b.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: {"a.example.com": ["10.0.0.5"], "b.example.com": ["9.9.9.9"]})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      scope=ScopeFilter(exclude=["10.0.0.0/8"]))
+
+    hosts = {h.host for h in result.hosts}
+    assert "a.example.com" not in hosts
+    assert "b.example.com" in hosts
+
+
+def test_discover_include_host_promotes_extra_target(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: {"sibling.net": ["1.1.1.1"]} if "sibling.net" in hosts else {})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"sibling.net":
+                                                     {"url": "https://sibling.net", "status_code": 200,
+                                                      "title": None, "webserver": None, "tech": [],
+                                                      "ips": ["1.1.1.1"], "tls_sans": []}}
+                        if "sibling.net" in hosts else {})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      scope=ScopeFilter(include_hosts=["sibling.net"]))
+
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["sibling.net"].sources == ["manual"]
+    assert by_host["sibling.net"].is_live is True
+
+
+def test_discover_permutations_populate_sibling_domains(monkeypatch):
+    sib = permutations.SiblingDomain(domain="example.net", fuzzer="tld-swap", ips=["5.5.5.5"],
+                                     live={"url": "https://example.net", "status_code": 200})
+    monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [sib])
+
+    result = discover("example.com", use_bruteforce=False)
+
+    assert len(result.sibling_domains) == 1
+    assert result.sibling_domains[0].domain == "example.net"
+
+
+def test_discover_scope_exclude_also_filters_sibling_domains(monkeypatch):
+    sib = permutations.SiblingDomain(domain="unrelated-business.com", fuzzer="tld-swap")
+    monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [sib])
+
+    result = discover("example.com", use_bruteforce=False,
+                      scope=ScopeFilter(exclude=["unrelated-business.com"]))
+
+    assert result.sibling_domains == []

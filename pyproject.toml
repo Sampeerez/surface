@@ -22,13 +22,17 @@ classifiers = [
 dependencies = []  # The core runs on the standard library; recon work needs the external binaries in README.
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "ruff"]
+recon = ["dnspython", "dnstwist"]  # zone transfer (AXFR) and sibling/TLD/typo domain fuzzing
+dev = ["pytest", "pytest-cov", "ruff", "dnspython", "dnstwist"]
 
 [project.scripts]
 surface = "surface.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["surface*"]
+
+[tool.setuptools.package-data]
+surface = ["wordlists/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

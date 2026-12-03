@@ -8,39 +8,86 @@ from . import deps
 from .console import Colors as C
 from .console import eprint
 from .pipeline import discover
-from .report import print_report, write_json
+from .report import DisplayFilter, apply_filter, print_report, write_json
+from .scope import ScopeFilter, load_pattern_file
 
 _EPILOG = """\
-Authorized targets only. This tool actively queries third-party DNS resolvers and the target's
-own HTTP(S) services. Only point it at domains/IPs you own or are explicitly authorized to test.
+Authorized targets only. This tool actively queries third-party DNS resolvers, brute-forces
+subdomains, fuzzes sibling/TLD/typo domains, and sends real HTTP(S) requests to every live host
+it finds. Only point it at domains/IPs you own or are explicitly authorized to test.
 
 Examples:
   surface example.com
   surface example.com --json-out example.json
+  surface example.com --wordlist-size small --no-permutations   (fast pass)
+  surface example.com --exclude '*.cdn.example.com' --exclude 203.0.113.0/24
+  surface example.com --live-only --status 2xx,3xx
   surface 93.184.216.34
   surface https://example.com/some/path
 """
+
+_PY_PACKAGES = {
+    "dnspython": ("dns", "zone transfer (AXFR)"),
+    "dnstwist": ("dnstwist", "sibling/TLD/typo domain fuzzing"),
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="surface",
-        description="Discover subdomains, resolved IPs and live hosts for a domain/IP/URL, "
-                    "using free sources only (assetfinder, subfinder, Wayback Machine, dnsx, httpx).",
+        description="Find the entire attack surface for a domain/IP/URL — subdomains (passive "
+                    "sources, certificate transparency, zone transfer, bruteforce), resolved "
+                    "IPs, live hosts, and sibling/TLD/typo domains.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("target", help="domain, IP, or URL to map")
     p.add_argument("--json-out", metavar="PATH", help="write the full result as JSON to this path")
-    p.add_argument("--no-wayback", action="store_true", help="skip Wayback Machine hostname mining")
-    p.add_argument("--no-autoinstall", action="store_true",
-                   help="don't try to install missing tools via brew/go")
+
+    stages = p.add_argument_group("stages (everything is on by default — dial back for speed)")
+    stages.add_argument("--no-wayback", action="store_true", help="skip Wayback Machine hostname mining")
+    stages.add_argument("--no-crtsh", action="store_true", help="skip certificate-transparency (crt.sh)")
+    stages.add_argument("--no-zonetransfer", action="store_true", help="skip the AXFR zone-transfer attempt")
+    stages.add_argument("--no-bruteforce", action="store_true", help="skip subdomain fuzzing/bruteforce")
+    stages.add_argument("--no-permutations", action="store_true",
+                        help="skip sibling/TLD/typo domain fuzzing (dnstwist)")
+    stages.add_argument("--no-autoinstall", action="store_true",
+                        help="don't try to install missing tools via brew/go/pip")
+    stages.add_argument("--ports", metavar="PORTS", default="8443,9443,8080",
+                        help="extra ports to probe beyond 80/443 (nmap syntax), empty to disable")
+
+    wl = p.add_argument_group("bruteforce wordlist")
+    wl.add_argument("--wordlist", metavar="PATH", help="custom wordlist, one word per line")
+    wl.add_argument("--wordlist-size", choices=["small", "medium", "large"], default="large",
+                    help="small=~5k, medium=~20k, large=~110k (default: large, exhaustive)")
+
+    sc = p.add_argument_group("scope")
+    sc.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                    help="exact host, glob (*.cdn.example.com), or CIDR — repeatable")
+    sc.add_argument("--exclude-file", metavar="PATH", help="one exclude pattern per line")
+    sc.add_argument("--include-host", action="append", default=[], metavar="HOST",
+                    help="treat an extra host as first-class in-scope — repeatable")
+    sc.add_argument("--scope-file", metavar="PATH", help="one extra in-scope host per line")
+
+    fl = p.add_argument_group("display filters (applied to both the console report and --json-out)")
+    fl.add_argument("--live-only", action="store_true", help="only show hosts with a live HTTP(S) service")
+    fl.add_argument("--status", metavar="CODES", help="comma list, e.g. 200,301 or 2xx,3xx")
+    fl.add_argument("--tech", metavar="NAME", help="only hosts whose detected tech matches NAME")
+    fl.add_argument("--source", metavar="NAME", help="only hosts found via this source, e.g. bruteforce")
+    fl.add_argument("--search", metavar="TEXT", help="only hosts whose name contains TEXT")
+
+    to = p.add_argument_group("timeouts (seconds)")
+    to.add_argument("--assetfinder-timeout", type=int, default=120, metavar="SEC")
+    to.add_argument("--subfinder-timeout", type=int, default=180, metavar="SEC")
+    to.add_argument("--dns-timeout", type=int, default=180, metavar="SEC")
+    to.add_argument("--http-timeout", type=int, default=240, metavar="SEC")
+    to.add_argument("--wayback-timeout", type=int, default=30, metavar="SEC")
+    to.add_argument("--crtsh-timeout", type=int, default=30, metavar="SEC")
+    to.add_argument("--zonetransfer-timeout", type=int, default=20, metavar="SEC")
+    to.add_argument("--bruteforce-timeout", type=int, default=900, metavar="SEC")
+    to.add_argument("--dnstwist-timeout", type=int, default=180, metavar="SEC")
+
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
-    p.add_argument("--assetfinder-timeout", type=int, default=120, metavar="SEC")
-    p.add_argument("--subfinder-timeout", type=int, default=180, metavar="SEC")
-    p.add_argument("--dns-timeout", type=int, default=180, metavar="SEC")
-    p.add_argument("--http-timeout", type=int, default=240, metavar="SEC")
-    p.add_argument("--wayback-timeout", type=int, default=30, metavar="SEC")
     return p
 
 
@@ -56,6 +103,31 @@ def _prepare_dependencies() -> None:
         else:
             eprint(f"{C.Y}  {name} unavailable — that stage will be skipped. Manual install: "
                    f"{hint}{C.END}")
+    for pip_name, (module, used_for) in _PY_PACKAGES.items():
+        if deps.has_module(module):
+            continue
+        eprint(f"{C.CY}  installing {pip_name} (pip)...{C.END}")
+        if deps.ensure_python_package(module, pip_name):
+            eprint(f"{C.G}  {pip_name} installed.{C.END}")
+        else:
+            eprint(f"{C.Y}  {pip_name} unavailable — {used_for} will be skipped. Manual install: "
+                   f"pip install {pip_name}{C.END}")
+
+
+def _build_scope(args: argparse.Namespace) -> ScopeFilter:
+    exclude = list(args.exclude)
+    if args.exclude_file:
+        exclude += load_pattern_file(args.exclude_file)
+    include_hosts = list(args.include_host)
+    if args.scope_file:
+        include_hosts += load_pattern_file(args.scope_file)
+    return ScopeFilter(exclude=exclude, include_hosts=include_hosts)
+
+
+def _build_display_filter(args: argparse.Namespace) -> DisplayFilter:
+    statuses = [s.strip() for s in args.status.split(",")] if args.status else []
+    return DisplayFilter(live_only=args.live_only, statuses=statuses, tech=args.tech,
+                         source=args.source, search=args.search)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,9 +149,22 @@ def main(argv: list[str] | None = None) -> int:
         assetfinder_timeout=args.assetfinder_timeout,
         subfinder_timeout=args.subfinder_timeout,
         wayback_timeout=args.wayback_timeout,
+        crtsh_timeout=args.crtsh_timeout,
+        zonetransfer_timeout=args.zonetransfer_timeout,
+        bruteforce_timeout=args.bruteforce_timeout,
+        dnstwist_timeout=args.dnstwist_timeout,
         use_wayback=not args.no_wayback,
+        use_crtsh=not args.no_crtsh,
+        use_zonetransfer=not args.no_zonetransfer,
+        use_bruteforce=not args.no_bruteforce,
+        use_permutations=not args.no_permutations,
+        wordlist_path=args.wordlist,
+        wordlist_size=args.wordlist_size,
+        extra_ports=args.ports or None,
+        scope=_build_scope(args),
         on_progress=on_progress,
     )
+    result = apply_filter(result, _build_display_filter(args))
 
     print_report(result)
     if args.json_out:
