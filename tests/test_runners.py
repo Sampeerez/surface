@@ -209,3 +209,60 @@ def test_run_httpx_missing_binary_raises(monkeypatch):
     monkeypatch.setattr(runners.deps, "which", lambda b: None)
     with pytest.raises(runners.ToolUnavailable):
         runners.run_httpx({"a.example.com"})
+
+
+def test_net_flags_builds_proxy_resolver_rate_limit():
+    flags = runners._net_flags("http://127.0.0.1:8080", "1.1.1.1,8.8.8.8", 10)
+    assert flags == ["-proxy", "http://127.0.0.1:8080", "-r", "1.1.1.1,8.8.8.8", "-rl", "10"]
+
+
+def test_net_flags_custom_proxy_flag_name():
+    flags = runners._net_flags("http://127.0.0.1:8080", None, None, proxy_flag="-http-proxy")
+    assert flags == ["-http-proxy", "http://127.0.0.1:8080"]
+
+
+def test_net_flags_empty_when_nothing_set():
+    assert runners._net_flags(None, None, None) == []
+
+
+def test_run_httpx_passes_through_proxy_resolvers_rate_limit(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"}, proxy="http://127.0.0.1:8080", resolvers="1.1.1.1", rate_limit=5)
+    assert "-http-proxy" in captured["cmd"] and "http://127.0.0.1:8080" in captured["cmd"]
+    assert "-r" in captured["cmd"] and "1.1.1.1" in captured["cmd"]
+    assert "-rl" in captured["cmd"] and "5" in captured["cmd"]
+
+
+def test_run_dnsx_passes_through_proxy_resolvers_rate_limit(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/dnsx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_dnsx({"a.example.com"}, proxy="socks5://127.0.0.1:9050", resolvers="9.9.9.9", rate_limit=20)
+    assert "-proxy" in captured["cmd"] and "socks5://127.0.0.1:9050" in captured["cmd"]
+    assert "-r" in captured["cmd"] and "9.9.9.9" in captured["cmd"]
+    assert "-rl" in captured["cmd"] and "20" in captured["cmd"]
+
+
+def test_run_subfinder_passes_through_proxy_resolvers_rate_limit(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/subfinder")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_subfinder("example.com", proxy="http://127.0.0.1:8080")
+    assert "-proxy" in captured["cmd"] and "http://127.0.0.1:8080" in captured["cmd"]

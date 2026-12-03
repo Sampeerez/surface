@@ -14,15 +14,15 @@ def _quiet_stages(monkeypatch):
     """Every pipeline stage defaults to a harmless no-op so each test only has to mock what it
     actually cares about — otherwise every test would need to stub all seven collectors."""
     monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
-    monkeypatch.setattr(pipeline.runners, "run_subfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_subfinder", lambda domain, timeout, **k: set())
     monkeypatch.setattr(pipeline.wayback, "hostnames_for_domain", lambda domain, timeout: set())
     monkeypatch.setattr(pipeline.crtsh, "hostnames_for_domain", lambda domain, timeout: set())
     monkeypatch.setattr(pipeline.zonetransfer, "hostnames_for_domain", lambda domain, timeout: set())
-    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout, net=None: set())
     monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: [])
     monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
-                        lambda domain, words, timeout, skip=None: {})
-    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {})
+                        lambda domain, words, timeout, skip=None, net=None: {})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {})
     monkeypatch.setattr(pipeline.runners, "run_httpx", lambda hosts, timeout, **k: {})
     monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [])
     monkeypatch.setattr(pipeline.hackertarget, "hostnames_for_domain", lambda domain, timeout: set())
@@ -153,7 +153,7 @@ def test_discovery_result_to_dict_counts():
 def test_discover_bruteforce_hit_is_merged_and_sourced(monkeypatch):
     monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["admin"])
     monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
-                        lambda domain, words, timeout, skip=None: {"admin.example.com": ["9.9.9.9"]})
+                        lambda domain, words, timeout, skip=None, net=None: {"admin.example.com": ["9.9.9.9"]})
 
     result = discover("example.com", use_permutations=False)
 
@@ -164,10 +164,10 @@ def test_discover_bruteforce_hit_is_merged_and_sourced(monkeypatch):
 
 
 def test_discover_wildcard_only_bruteforce_hit_is_labeled_not_dropped(monkeypatch):
-    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout, net=None: {"203.0.113.9"})
     monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["random1", "random2"])
     monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
-                        lambda domain, words, timeout, skip=None: {
+                        lambda domain, words, timeout, skip=None, net=None: {
                             "random1.example.com": ["203.0.113.9"],   # matches the wildcard exactly
                             "random2.example.com": ["5.5.5.5"],       # does not match -> real finding
                         })
@@ -183,12 +183,12 @@ def test_discover_wildcard_only_bruteforce_hit_is_labeled_not_dropped(monkeypatc
 def test_discover_wildcard_match_suppressed_when_also_passively_confirmed(monkeypatch):
     """A host must never be treated as a low-confidence wildcard artifact if a passive source
     independently observed the same name — that's corroboration, not a bruteforce false positive."""
-    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout, net=None: {"203.0.113.9"})
     monkeypatch.setattr(pipeline.runners, "run_assetfinder",
                         lambda domain, timeout: {"api.example.com"})
     monkeypatch.setattr(pipeline.bruteforce, "load_wordlist", lambda path, size: ["api"])
     monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
-                        lambda domain, words, timeout, skip=None: {})
+                        lambda domain, words, timeout, skip=None, net=None: {})
     monkeypatch.setattr(pipeline.runners, "run_dnsx",
                         lambda hosts, timeout: ({"api.example.com": ["203.0.113.9"]}
                                                 if "api.example.com" in hosts else {}))
@@ -322,7 +322,7 @@ def test_discover_alterations_merge_into_hosts_and_resolve(monkeypatch):
 
 
 def test_discover_alterations_wildcard_only_hit_is_labeled(monkeypatch):
-    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout, net=None: {"203.0.113.9"})
     monkeypatch.setattr(pipeline.alterations, "generate",
                         lambda found, domain, **k: {"guessed.example.com"})
     monkeypatch.setattr(pipeline.runners, "run_dnsx",
@@ -415,7 +415,7 @@ def test_discover_buckets_stage_excludes_guessed_only_labels(monkeypatch):
     — a far weaker bucket-name signal than a label confirmed by a real source. Must be excluded
     from the (capped) base-word set so real signal isn't crowded out by wordlist noise."""
     monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
-                        lambda domain, words, timeout, skip=None: {"randomword.example.com": ["1.2.3.4"]})
+                        lambda domain, words, timeout, skip=None, net=None: {"randomword.example.com": ["1.2.3.4"]})
     captured = {}
 
     def fake_scan(words, **k):
@@ -450,3 +450,32 @@ def test_discover_ip_target_also_investigates_infrastructure(monkeypatch):
 
     assert result.asn_info and result.asn_info[0]["as_name"] == "ACME-CORP"
     assert any(r.host == "sibling.acme-corp.com" for r in result.related_infrastructure)
+
+
+def test_discover_proxy_resolvers_rate_limit_flow_through_to_dnsx(monkeypatch):
+    captured = {}
+
+    def fake_run_dnsx(hosts, timeout, **k):
+        captured["kwargs"] = k
+        return {}
+
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", fake_run_dnsx)
+    discover("example.com", use_bruteforce=False, use_permutations=False,
+            proxy="http://127.0.0.1:8080", resolvers="1.1.1.1", rate_limit=10)
+
+    assert captured["kwargs"] == {"proxy": "http://127.0.0.1:8080", "resolvers": "1.1.1.1", "rate_limit": 10}
+
+
+def test_discover_omits_net_kwargs_when_not_set(monkeypatch):
+    """When proxy/resolvers/rate-limit are never passed, net is empty — callers that don't
+    accept arbitrary extra kwargs (most test mocks) must still work."""
+    captured = {}
+
+    def fake_run_dnsx(hosts, timeout, **k):
+        captured["kwargs"] = k
+        return {}
+
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", fake_run_dnsx)
+    discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert captured["kwargs"] == {}

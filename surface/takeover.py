@@ -29,25 +29,30 @@ def _match(cname: str, fingerprints: list[dict]) -> dict | None:
 
 
 def check(hosts: set[str], *, dns_timeout: int = 60, http_timeout: int = 60,
-         fingerprints: list[dict] | None = None) -> list[dict]:
+         fingerprints: list[dict] | None = None, net: dict | None = None) -> list[dict]:
     """hosts: every candidate host (resolved or not) to check CNAMEs for.
 
     Returns a list of {"host", "cname", "service", "confidence", "evidence"} — only for hosts
     whose CNAME matched a known-vulnerable-service pattern AND the target looks genuinely
     unclaimed (NXDOMAIN, or a fingerprint string found in the live response body).
+
+    net, when given, is {"proxy": ..., "resolvers": ..., "rate_limit": ...} passed straight
+    through to dnsx/httpx.
     """
     if not hosts:
         return []
+    net = net or {}
     fingerprints = load_fingerprints() if fingerprints is None else fingerprints
-    cnames = runners.run_dnsx_cname(hosts, timeout=dns_timeout)
+    cnames = runners.run_dnsx_cname(hosts, timeout=dns_timeout, **net)
     suspects = {h: (c, fp) for h, c in cnames.items() if (fp := _match(c, fingerprints))}
     if not suspects:
         return []
 
     nxdomain_checks = {h for h, (_c, fp) in suspects.items() if fp["nxdomain"]}
     http_checks = {h for h, (_c, fp) in suspects.items() if not fp["nxdomain"]}
-    still_resolves = runners.run_dnsx(nxdomain_checks, timeout=dns_timeout) if nxdomain_checks else {}
-    live = runners.run_httpx(http_checks, timeout=http_timeout, body_preview=400) if http_checks else {}
+    still_resolves = runners.run_dnsx(nxdomain_checks, timeout=dns_timeout, **net) if nxdomain_checks else {}
+    live = (runners.run_httpx(http_checks, timeout=http_timeout, body_preview=400, **net)
+           if http_checks else {})
 
     findings = []
     for host, (cname, fp) in suspects.items():

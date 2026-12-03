@@ -169,6 +169,7 @@ def _investigate_ip(ip: str, timeout: int, skipped: dict[str, str]) -> dict:
 def _investigate_infrastructure(resolved: dict[str, list[str]], by_host: dict, domain: str,
                                  timeout: int, reverse_ip_timeout: int, http_timeout: int,
                                  extra_ports: str | None, skipped: dict[str, str],
+                                 net: dict | None = None,
                                  ) -> tuple[list[dict], list[RelatedHost]]:
     unique_ips = {ip for ips in resolved.values() for ip in ips
                  if _is_ipv4_or_v6(ip)}
@@ -192,8 +193,9 @@ def _investigate_infrastructure(resolved: dict[str, list[str]], by_host: dict, d
         new_hosts = {h for h in new_hosts if h not in by_host and h != domain}
         if not new_hosts:
             continue
-        related_live = _try(lambda hs=new_hosts: runners.run_httpx(hs, http_timeout, extra_ports=extra_ports),
-                            skipped, {})
+        related_live = _try(
+            lambda hs=new_hosts: runners.run_httpx(hs, http_timeout, extra_ports=extra_ports, **(net or {})),
+            skipped, {})
         for h in new_hosts:
             related.append(RelatedHost(host=h, ip=row["ip"], asn=asn_num, as_name=row["as_name"],
                                        live=related_live.get(h)))
@@ -227,17 +229,28 @@ def discover(
     wordlist_path: str | None = None, wordlist_size: str = "large",
     tld_file: str | None = permutations.DEFAULT_TLD_FILE,
     extra_ports: str | None = "8443,9443,8080",
+    proxy: str | None = None, resolvers: str | None = None, rate_limit: int | None = None,
     scope: ScopeFilter | None = None,
     on_progress=None,
 ) -> DiscoveryResult:
     """Run the full discovery pipeline for one domain/IP/URL target.
 
     on_progress(stage: str) is called before each stage, for a live console status line.
+
+    proxy/resolvers/rate_limit are passed straight through to every Go-binary stage (dnsx,
+    httpx, subfinder) — e.g. to route through Burp, use trusted resolvers, or go slow for
+    stealth. The pure-HTTP passive sources (Wayback, crt.sh, HackerTarget, urlscan.io, ASN
+    lookups, bucket enumeration) don't go through a proxy yet — low-volume, one-shot queries
+    where it matters far less than for the high-volume dnsx/httpx stages.
     """
     start = time.monotonic()
     scope = scope or ScopeFilter()
     host_or_ip, domain = normalize_target(target)
     skipped: dict[str, str] = {}
+    # Only non-None values are included, so **net is a no-op when nothing is set — callers that
+    # don't care about proxy/resolvers/rate-limit never need to accept arbitrary extra kwargs.
+    net = {k: v for k, v in {"proxy": proxy, "resolvers": resolvers, "rate_limit": rate_limit}.items()
+          if v is not None}
 
     def progress(msg: str) -> None:
         if on_progress:
@@ -245,7 +258,7 @@ def discover(
 
     if domain is None:
         progress("probing the IP with httpx")
-        live = _try(lambda: runners.run_httpx({host_or_ip}, http_timeout, extra_ports=extra_ports),
+        live = _try(lambda: runners.run_httpx({host_or_ip}, http_timeout, extra_ports=extra_ports, **net),
                    skipped, {})
         rec = HostRecord(host=host_or_ip, sources=["input"], ips=[host_or_ip], live=live.get(host_or_ip))
         asn_info, related = ([], [])
@@ -253,7 +266,7 @@ def discover(
             progress("looking up ASN / PTR / reverse-IP")
             asn_info, related = _investigate_infrastructure(
                 {host_or_ip: [host_or_ip]}, {host_or_ip: {"input"}}, host_or_ip,
-                asn_timeout, reverse_ip_timeout, http_timeout, extra_ports, skipped)
+                asn_timeout, reverse_ip_timeout, http_timeout, extra_ports, skipped, net)
         hosts = [] if scope.is_excluded(rec.host, rec.ips) else [rec]
         related = [r for r in related if not scope.is_excluded(r.host)]
         return DiscoveryResult(target=target, domain=None, elapsed=time.monotonic() - start,
@@ -275,7 +288,7 @@ def discover(
         futs = {
             "assetfinder": pool.submit(_try, lambda: runners.run_assetfinder(domain, assetfinder_timeout),
                                        skipped, set()),
-            "subfinder": pool.submit(_try, lambda: runners.run_subfinder(domain, subfinder_timeout),
+            "subfinder": pool.submit(_try, lambda: runners.run_subfinder(domain, subfinder_timeout, **net),
                                      skipped, set()),
         }
         if use_wayback:
@@ -308,12 +321,14 @@ def discover(
     bf_resolved: dict[str, list[str]] = {}
     if use_bruteforce or use_alterations:
         progress("checking for a wildcard DNS record")
-        wildcard_ips = _try(lambda: wildcard.detect(domain, timeout=min(dns_timeout, 30)), skipped, set())
+        wildcard_ips = _try(lambda: wildcard.detect(domain, timeout=min(dns_timeout, 30), net=net),
+                           skipped, set())
     if use_bruteforce:
         words = bruteforce.load_wordlist(wordlist_path, wordlist_size)
         progress(f"fuzzing {len(words)} candidate subdomain(s) with dnsx")
         bf_resolved = _try(
-            lambda: bruteforce.resolve_candidates(domain, words, bruteforce_timeout, skip=set(by_host)),
+            lambda: bruteforce.resolve_candidates(domain, words, bruteforce_timeout, skip=set(by_host),
+                                                  net=net),
             skipped, {},
         )
         for h in bf_resolved:
@@ -322,13 +337,13 @@ def discover(
     # --- resolve everything not already resolved by bruteforce ---
     to_resolve = set(by_host) - set(bf_resolved)
     progress(f"resolving {len(to_resolve)} more candidate host(s) with dnsx")
-    passive_resolved = _try(lambda: runners.run_dnsx(to_resolve, dns_timeout), skipped, {})
+    passive_resolved = _try(lambda: runners.run_dnsx(to_resolve, dns_timeout, **net), skipped, {})
     resolved = {**passive_resolved, **bf_resolved}
 
     # --- probe live, multi-port, TLS-SAN harvesting ---
     progress(f"probing {len(resolved)} resolved host(s) with httpx")
     live = _try(lambda: runners.run_httpx(set(resolved) or set(by_host), http_timeout,
-                                          extra_ports=extra_ports), skipped, {})
+                                          extra_ports=extra_ports, **net), skipped, {})
 
     # --- one bounded extra round for new in-scope hostnames found via TLS SANs ---
     san_hosts: set[str] = set()
@@ -341,11 +356,11 @@ def discover(
         progress(f"resolving {len(san_hosts)} new host(s) found via TLS certificates")
         for h in san_hosts:
             by_host.setdefault(h, set()).add("tls-sans")
-        san_resolved = _try(lambda: runners.run_dnsx(san_hosts, dns_timeout), skipped, {})
+        san_resolved = _try(lambda: runners.run_dnsx(san_hosts, dns_timeout, **net), skipped, {})
         resolved.update(san_resolved)
         if san_resolved:
             san_live = _try(lambda: runners.run_httpx(set(san_resolved), http_timeout,
-                                                       extra_ports=extra_ports), skipped, {})
+                                                       extra_ports=extra_ports, **net), skipped, {})
             live.update(san_live)
 
     # --- organization infrastructure: ASN, netblocks, PTR, reverse-IP ---
@@ -354,7 +369,8 @@ def discover(
     if use_asn:
         progress(f"looking up ASN / PTR / reverse-IP for {len({ip for v in resolved.values() for ip in v})} IP(s)")
         asn_info, related_infrastructure = _investigate_infrastructure(
-            resolved, by_host, domain, asn_timeout, reverse_ip_timeout, http_timeout, extra_ports, skipped)
+            resolved, by_host, domain, asn_timeout, reverse_ip_timeout, http_timeout, extra_ports,
+            skipped, net)
 
     # --- subdomain takeover check (dangling CNAMEs) ---
     takeover_findings: list[dict] = []
@@ -362,7 +378,7 @@ def discover(
         progress("checking for dangling CNAMEs (subdomain takeover)")
         takeover_findings = _try(
             lambda: takeover.check(set(by_host), dns_timeout=takeover_dns_timeout,
-                                   http_timeout=takeover_http_timeout),
+                                   http_timeout=takeover_http_timeout, net=net),
             skipped, [],
         )
 
@@ -393,7 +409,7 @@ def discover(
         progress("fuzzing sibling/TLD/typo domains with dnstwist")
         sibling_domains = _try(
             lambda: permutations.discover(domain, tld_file=tld_file, dnstwist_timeout=dnstwist_timeout,
-                                          http_timeout=http_timeout),
+                                          http_timeout=http_timeout, net=net),
             skipped, [],
         )
 

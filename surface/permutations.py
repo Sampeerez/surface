@@ -52,13 +52,17 @@ def _generate(domain: str, tld_file: str | None, timeout: int, threads: int) -> 
 
 
 def discover(domain: str, *, tld_file: str | None = DEFAULT_TLD_FILE, dnstwist_timeout: int = 180,
-            http_timeout: int = 120, threads: int = 30) -> list[SiblingDomain]:
-    """Registered sibling domains, each probed live with httpx."""
+            http_timeout: int = 120, threads: int = 30, net: dict | None = None) -> list[SiblingDomain]:
+    """Registered sibling domains, each probed live with httpx.
+
+    net, when given, is {"proxy": ..., "resolvers": ..., "rate_limit": ...} passed straight
+    through to httpx.
+    """
     rows = _generate(domain, tld_file, dnstwist_timeout, threads)
     by_domain = {r["domain"].lower(): r for r in rows if r.get("domain")}
     if not by_domain:
         return []
-    live = runners.run_httpx(set(by_domain), timeout=http_timeout)
+    live = runners.run_httpx(set(by_domain), timeout=http_timeout, **(net or {}))
     return [
         SiblingDomain(domain=name, fuzzer=row.get("fuzzer", "?"),
                      ips=row.get("dns_a") or [], live=live.get(name))

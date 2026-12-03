@@ -13,10 +13,14 @@ import secrets
 from . import runners
 
 
-def detect(domain: str, timeout: int = 30, probes: int = 3) -> set[str]:
-    """The wildcard's IP set, or an empty set if the zone has no wildcard record."""
+def detect(domain: str, timeout: int = 30, probes: int = 3, net: dict | None = None) -> set[str]:
+    """The wildcard's IP set, or an empty set if the zone has no wildcard record.
+
+    net, when given, is {"proxy": ..., "resolvers": ..., "rate_limit": ...} passed straight
+    through to dnsx.
+    """
     candidates = {f"{secrets.token_hex(10)}.{domain}" for _ in range(probes)}
-    resolved = runners.run_dnsx(candidates, timeout=timeout)
+    resolved = runners.run_dnsx(candidates, timeout=timeout, **(net or {}))
     if not resolved:
         return set()
     ip_sets = [frozenset(ips) for ips in resolved.values() if ips]

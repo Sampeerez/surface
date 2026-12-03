@@ -23,7 +23,8 @@ dependencies = []  # The core runs on the standard library; recon work needs the
 
 [project.optional-dependencies]
 recon = ["dnspython", "dnstwist"]  # zone transfer (AXFR) and sibling/TLD/typo domain fuzzing
-dev = ["pytest", "pytest-cov", "ruff", "dnspython", "dnstwist"]
+config = ["PyYAML"]  # --config profile files
+dev = ["pytest", "pytest-cov", "ruff", "dnspython", "dnstwist", "PyYAML"]
 
 [project.scripts]
 surface = "surface.cli:main"

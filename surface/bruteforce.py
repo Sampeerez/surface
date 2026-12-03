@@ -36,9 +36,13 @@ def candidates(domain: str, words: list[str], skip: set[str] | None = None) -> s
 
 
 def resolve_candidates(domain: str, words: list[str], timeout: int,
-                        skip: set[str] | None = None) -> dict[str, list[str]]:
-    """host -> resolved IP(s) for every candidate that actually resolves."""
+                        skip: set[str] | None = None, net: dict | None = None) -> dict[str, list[str]]:
+    """host -> resolved IP(s) for every candidate that actually resolves.
+
+    net, when given, is {"proxy": ..., "resolvers": ..., "rate_limit": ...} passed straight
+    through to dnsx.
+    """
     cands = candidates(domain, words, skip=skip)
     if not cands:
         return {}
-    return runners.run_dnsx(cands, timeout=timeout)
+    return runners.run_dnsx(cands, timeout=timeout, **(net or {}))

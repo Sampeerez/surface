@@ -185,3 +185,26 @@ def print_report(result: DiscoveryResult) -> None:
         dmarc_color = C.G if es.get("dmarc") else C.Y
         print(f"  DMARC: {dmarc_color}{es.get('dmarc') or 'not configured'}{C.END}")
     print()
+
+
+def print_diff(d: dict) -> None:
+    """d is the dict surface.diff.compare() returns — what changed since a previous run."""
+    print()
+    print(f"{C.BOLD}{C.CY}surface — diff since last scan{C.END}")
+    if d["new_takeovers"]:
+        print(f"{C.R}{C.BOLD}⚠ New possible takeover(s) ({len(d['new_takeovers'])}) ⚠{C.END}")
+        for f in d["new_takeovers"]:
+            print(f"  {C.R}▸{C.END} {f['host']} -> {f['cname']}  [{f['service']}]")
+    if d["new_hosts"]:
+        print(f"{C.G}+ {len(d['new_hosts'])} new host(s):{C.END} {', '.join(d['new_hosts'][:20])}"
+              f"{' ...' if len(d['new_hosts']) > 20 else ''}")
+    if d["gone_hosts"]:
+        print(f"{C.GR}- {len(d['gone_hosts'])} host(s) gone:{C.END} {', '.join(d['gone_hosts'][:20])}"
+              f"{' ...' if len(d['gone_hosts']) > 20 else ''}")
+    if d["new_live"]:
+        print(f"{C.G}+ {len(d['new_live'])} newly live:{C.END} {', '.join(d['new_live'][:20])}")
+    if d["gone_live"]:
+        print(f"{C.Y}- {len(d['gone_live'])} no longer live:{C.END} {', '.join(d['gone_live'][:20])}")
+    if not any(d.values()):
+        print(f"{C.GR}No changes since the last scan.{C.END}")
+    print()

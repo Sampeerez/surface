@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
-from . import deps
+from . import config, deps
 from .console import Colors as C
 from .console import eprint
-from .pipeline import discover
-from .report import DisplayFilter, apply_filter, print_report, write_json
+from .diff import compare
+from .pipeline import DiscoveryResult, discover
+from .report import DisplayFilter, apply_filter, print_diff, print_report, write_json
 from .scope import ScopeFilter, load_pattern_file
 
 _EPILOG = """\
@@ -43,8 +45,20 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("target", help="domain, IP, or URL to map")
-    p.add_argument("--json-out", metavar="PATH", help="write the full result as JSON to this path")
+    p.add_argument("target", nargs="?", help="domain, IP, or URL to map (or use --targets-file)")
+    p.add_argument("--targets-file", metavar="PATH",
+                   help="one target per line — runs the whole pipeline for each")
+    p.add_argument("--json-out", metavar="PATH", help="write the full result as JSON to this path "
+                   "(a JSON array when --targets-file is used)")
+    p.add_argument("--diff", metavar="PATH",
+                   help="compare against a previous --json-out result (single-target runs only)")
+
+    cfg = p.add_argument_group("profile / config")
+    cfg.add_argument("--profile", choices=sorted(config.PROFILES), help="quick=fast pass, "
+                     "full=exhaustive (default), stealth=slow and quiet")
+    cfg.add_argument("--config", metavar="PATH", dest="config_file",
+                     help="YAML file of settings, same keys as this --help's flag names "
+                          "(e.g. no_bruteforce: true, wordlist_size: small)")
 
     stages = p.add_argument_group("stages (everything is on by default — dial back for speed)")
     stages.add_argument("--no-wayback", action="store_true", help="skip Wayback Machine hostname mining")
@@ -87,6 +101,11 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--tech", metavar="NAME", help="only hosts whose detected tech matches NAME")
     fl.add_argument("--source", metavar="NAME", help="only hosts found via this source, e.g. bruteforce")
     fl.add_argument("--search", metavar="TEXT", help="only hosts whose name contains TEXT")
+
+    net = p.add_argument_group("network (passed through to dnsx/httpx/subfinder)")
+    net.add_argument("--proxy", metavar="URL", help="e.g. http://127.0.0.1:8080 to route through Burp")
+    net.add_argument("--resolvers", metavar="LIST", help="comma-separated custom DNS resolvers")
+    net.add_argument("--rate-limit", type=int, metavar="N", help="max requests/second (stealth: go low)")
 
     to = p.add_argument_group("timeouts (seconds)")
     to.add_argument("--assetfinder-timeout", type=int, default=120, metavar="SEC")
@@ -147,20 +166,12 @@ def _build_display_filter(args: argparse.Namespace) -> DisplayFilter:
                          source=args.source, search=args.search)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    C.auto(args.no_color)
-
-    eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
-           f"Authorized targets only.{C.END}")
-    if not args.no_autoinstall:
-        _prepare_dependencies()
-
+def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
     def on_progress(stage: str) -> None:
         eprint(f"{C.DIM}-> {stage}{C.END}")
 
     result = discover(
-        args.target,
+        target,
         dns_timeout=args.dns_timeout,
         http_timeout=args.http_timeout,
         assetfinder_timeout=args.assetfinder_timeout,
@@ -190,14 +201,67 @@ def main(argv: list[str] | None = None) -> int:
         wordlist_path=args.wordlist,
         wordlist_size=args.wordlist_size,
         extra_ports=args.ports or None,
+        proxy=args.proxy,
+        resolvers=args.resolvers,
+        rate_limit=args.rate_limit,
         scope=_build_scope(args),
         on_progress=on_progress,
     )
-    result = apply_filter(result, _build_display_filter(args))
+    return apply_filter(result, _build_display_filter(args))
 
-    print_report(result)
+
+def _load_targets(args: argparse.Namespace) -> list[str]:
+    if args.targets_file:
+        with open(args.targets_file, encoding="utf-8") as f:
+            return [line.split("#", 1)[0].strip() for line in f if line.split("#", 1)[0].strip()]
+    if args.target:
+        return [args.target]
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    pre_args, _ = parser.parse_known_args(argv)
+    settings = {}
+    if pre_args.profile:
+        settings.update(config.PROFILES[pre_args.profile])
+    if pre_args.config_file:
+        settings.update(config.load_config_file(pre_args.config_file))
+    if settings:
+        parser.set_defaults(**settings)
+    args = parser.parse_args(argv)
+    C.auto(args.no_color)
+
+    targets = _load_targets(args)
+    if not targets:
+        parser.error("give a target, or --targets-file")
+    if args.diff and len(targets) > 1:
+        parser.error("--diff only supports a single target, not --targets-file")
+
+    eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
+           f"Authorized targets only.{C.END}")
+    if not args.no_autoinstall:
+        _prepare_dependencies()
+
+    results = []
+    for i, target in enumerate(targets):
+        if len(targets) > 1:
+            eprint(f"\n{C.CY}{C.BOLD}=== [{i + 1}/{len(targets)}] {target} ==={C.END}")
+        result = _run_one(target, args)
+        print_report(result)
+        results.append(result)
+
+    if args.diff:
+        with open(args.diff, encoding="utf-8") as f:
+            previous = json.load(f)
+        print_diff(compare(previous, results[0].to_dict()))
+
     if args.json_out:
-        write_json(result, args.json_out)
+        if len(results) == 1:
+            write_json(results[0], args.json_out)
+        else:
+            with open(args.json_out, "w", encoding="utf-8") as f:
+                json.dump([r.to_dict() for r in results], f, indent=2, ensure_ascii=False)
         eprint(f"{C.GR}JSON written to {args.json_out}{C.END}")
     return 0
 
