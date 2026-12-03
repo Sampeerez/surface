@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from .asn import is_shared_infra
 from .console import Colors as C
 from .pipeline import DiscoveryResult, HostRecord
 
@@ -43,12 +44,15 @@ class DisplayFilter:
 
 
 def apply_filter(result: DiscoveryResult, flt: DisplayFilter) -> DiscoveryResult:
-    """A new DiscoveryResult with only the hosts that pass flt — siblings/wildcard_ips untouched."""
+    """A new DiscoveryResult with only the hosts that pass flt — everything else untouched."""
     if flt == DisplayFilter():
         return result
     hosts = [h for h in result.hosts if flt.matches(h)]
     return DiscoveryResult(target=result.target, domain=result.domain, elapsed=result.elapsed,
                            hosts=hosts, sibling_domains=result.sibling_domains,
+                           related_infrastructure=result.related_infrastructure,
+                           asn_info=result.asn_info, takeover_findings=result.takeover_findings,
+                           cloud_buckets=result.cloud_buckets, email_security=result.email_security,
                            wildcard_ips=result.wildcard_ips, skipped_tools=result.skipped_tools)
 
 
@@ -75,6 +79,24 @@ def print_report(result: DiscoveryResult) -> None:
         for name, hint in sorted(result.skipped_tools.items()):
             print(f"  {C.GR}{name}:{C.END} {hint}")
     print()
+
+    if result.takeover_findings:
+        print(f"{C.R}{C.BOLD}⚠ Possible subdomain takeover ({len(result.takeover_findings)}) ⚠{C.END}")
+        for f in result.takeover_findings:
+            print(f"  {C.R}▸{C.END} {f['host']} -> {f['cname']}  {C.BOLD}[{f['service']}]{C.END} "
+                  f"({f['confidence']}) — {f['evidence']}")
+        print()
+
+    public_buckets = [b for b in result.cloud_buckets if b["status"] == "public"]
+    if public_buckets:
+        print(f"{C.R}{C.BOLD}⚠ Publicly readable cloud storage ({len(public_buckets)}) ⚠{C.END}")
+        for b in public_buckets:
+            print(f"  {C.R}▸{C.END} {b['url']}  [{b['provider']}]")
+        print()
+    private_buckets = [b for b in result.cloud_buckets if b["status"] == "private"]
+    if private_buckets:
+        print(f"{C.DIM}{len(private_buckets)} cloud storage bucket(s) exist but are private "
+              f"(access denied) — see --json-out for the list.{C.END}")
 
     live_hosts = [h for h in result.hosts if h.is_live]
     if live_hosts:
@@ -123,4 +145,43 @@ def print_report(result: DiscoveryResult) -> None:
                 print(f"  {C.GR}▸{C.END} {s.domain} ({s.fuzzer}) {C.DIM}registered, not live{C.END}")
         if len(result.sibling_domains) > 40:
             print(f"  {C.GR}... and {len(result.sibling_domains) - 40} more{C.END}")
+
+    if result.asn_info:
+        print()
+        print(f"{C.BOLD}── Organization infrastructure ──{C.END}")
+        for row in sorted(result.asn_info, key=lambda r: r["ip"]):
+            shared = " (shared cloud/CDN)" if row.get("as_name") and is_shared_infra(row["as_name"]) else ""
+            ptr = f"  ptr={row['ptr']}" if row.get("ptr") else ""
+            print(f"  {C.GR}▸{C.END} {row['ip']}  AS{row['asn']} {row.get('as_name') or ''}{shared}{ptr}")
+            prefixes = row.get("prefixes")
+            if prefixes:
+                shown = ", ".join(prefixes[:5])
+                more = f" (+{len(prefixes) - 5} more)" if len(prefixes) > 5 else ""
+                print(f"      {C.DIM}netblocks: {shown}{more}{C.END}")
+
+    if result.related_infrastructure:
+        print()
+        print(f"{C.BOLD}── Related infrastructure (reverse-IP, {len(result.related_infrastructure)}) "
+              f"──{C.END}")
+        print(f"{C.DIM}Other hostnames sharing the target's own (non-shared) IP — usually a "
+              f"different domain, not a subdomain. Use --include-host to bring one into scope.{C.END}")
+        for r in result.related_infrastructure[:40]:
+            info = r.live or {}
+            if r.live:
+                print(f"  {C.M}▸{C.END} {info.get('url') or r.host}  {info.get('status_code')}  "
+                      f"(AS{r.asn} {r.as_name})")
+            else:
+                print(f"  {C.GR}▸{C.END} {r.host}  {C.DIM}not live{C.END}  (AS{r.asn} {r.as_name})")
+        if len(result.related_infrastructure) > 40:
+            print(f"  {C.GR}... and {len(result.related_infrastructure) - 40} more{C.END}")
+
+    if result.email_security:
+        es = result.email_security
+        print()
+        print(f"{C.BOLD}── Mail/DNS posture ──{C.END}")
+        print(f"  MX: {', '.join(es['mx']) if es['mx'] else C.DIM + 'none' + C.END}")
+        spf_color = C.G if es.get("spf") else C.Y
+        print(f"  SPF: {spf_color}{es.get('spf') or 'not configured'}{C.END}")
+        dmarc_color = C.G if es.get("dmarc") else C.Y
+        print(f"  DMARC: {dmarc_color}{es.get('dmarc') or 'not configured'}{C.END}")
     print()

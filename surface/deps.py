@@ -92,13 +92,22 @@ TOOLS = {
               "brew install httpx  (NOT the unrelated python httpx package)"),
 }
 
+# Opt-in-only tools (naabu for --full-port-scan, gowitness for --screenshots): kept out of
+# TOOLS/_prepare_dependencies' eager install loop, since most runs never touch them. Installed
+# on demand, only when their flag is actually passed.
+OPTIONAL_TOOLS = {
+    "naabu": ("naabu", "naabu", "brew", "brew install naabu"),
+    "gowitness": ("github.com/sensepost/gowitness@latest", "gowitness", "go",
+                  "go install github.com/sensepost/gowitness@latest"),
+}
+
 
 def ensure_tool(name: str, timeout: int = 240) -> tuple[bool, str]:
-    """Make sure a tool from TOOLS is available, installing it if possible.
+    """Make sure a tool from TOOLS or OPTIONAL_TOOLS is available, installing it if possible.
 
     Returns (available, manual_hint). manual_hint is only meaningful when available is False.
     """
-    spec, binary, strategy, hint = TOOLS[name]
+    spec, binary, strategy, hint = TOOLS.get(name) or OPTIONAL_TOOLS[name]
     if which(binary):
         return True, hint
     if strategy == "go":

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from surface.permutations import SiblingDomain
-from surface.pipeline import DiscoveryResult, HostRecord
+from surface.pipeline import DiscoveryResult, HostRecord, RelatedHost
 from surface.report import DisplayFilter, apply_filter, print_report, write_json
 
 
@@ -103,3 +103,81 @@ def test_print_report_runs_with_siblings_and_wildcard(capsys):
     assert "Sibling/TLD/typo domains" in out
     assert "example.net" in out
     assert "dnstwist" in out
+
+
+def test_print_report_shows_takeover_findings_prominently(capsys):
+    result = _result([], takeover_findings=[
+        {"host": "old.example.com", "cname": "dead.fly.dev", "service": "Fly.io",
+         "confidence": "likely", "evidence": "CNAME target does not resolve (NXDOMAIN)"},
+    ])
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "subdomain takeover" in out.lower()
+    assert "old.example.com" in out and "Fly.io" in out
+
+
+def test_print_report_shows_public_and_private_buckets(capsys):
+    result = _result([], cloud_buckets=[
+        {"provider": "s3", "name": "acme-assets", "url": "https://acme-assets.s3.amazonaws.com",
+         "status": "public"},
+        {"provider": "gcs", "name": "acme-backup", "url": "https://storage.googleapis.com/acme-backup",
+         "status": "private"},
+    ])
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "Publicly readable cloud storage" in out
+    assert "acme-assets" in out
+    assert "1 cloud storage bucket(s) exist but are private" in out
+    assert "acme-backup" not in out  # private buckets aren't individually listed, just counted
+
+
+def test_print_report_shows_organization_infrastructure_and_related_hosts(capsys):
+    result = _result([], asn_info=[
+        {"ip": "9.9.9.9", "asn": "64500", "as_name": "ACME-CORP", "country": "US",
+         "ptr": "host.acme-corp.com", "prefixes": ["9.9.9.0/24"]},
+    ], related_infrastructure=[
+        RelatedHost(host="other.acme-corp.com", ip="9.9.9.9", asn="64500", as_name="ACME-CORP",
+                   live={"url": "https://other.acme-corp.com", "status_code": 200}),
+    ])
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "Organization infrastructure" in out
+    assert "AS64500" in out and "9.9.9.0/24" in out
+    assert "Related infrastructure" in out
+    assert "other.acme-corp.com" in out
+
+
+def test_print_report_shows_shared_infra_label():
+    result = _result([], asn_info=[
+        {"ip": "1.1.1.1", "asn": "13335", "as_name": "CLOUDFLARENET", "country": "US", "ptr": None},
+    ])
+    import io
+    from contextlib import redirect_stdout
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        print_report(result)
+    assert "shared cloud/CDN" in buf.getvalue()
+
+
+def test_print_report_shows_email_security_posture(capsys):
+    result = _result([], email_security={"mx": ["mail.example.com"], "spf": "v=spf1 ~all", "dmarc": None})
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "Mail/DNS posture" in out
+    assert "mail.example.com" in out
+    assert "v=spf1 ~all" in out
+    assert "not configured" in out  # DMARC missing
+
+
+def test_apply_filter_keeps_new_fields_untouched():
+    result = _result([HostRecord(host="a.example.com")],
+                     takeover_findings=[{"host": "x", "cname": "y", "service": "z",
+                                        "confidence": "likely", "evidence": "e"}],
+                     cloud_buckets=[{"provider": "s3", "name": "n", "url": "u", "status": "public"}],
+                     asn_info=[{"ip": "1.1.1.1", "asn": "1", "as_name": "X"}],
+                     email_security={"mx": [], "spf": None, "dmarc": None})
+    out = apply_filter(result, DisplayFilter(live_only=True))
+    assert out.takeover_findings == result.takeover_findings
+    assert out.cloud_buckets == result.cloud_buckets
+    assert out.asn_info == result.asn_info
+    assert out.email_security == result.email_security

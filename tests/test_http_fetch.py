@@ -10,6 +10,10 @@ from surface import http_fetch
 
 
 class _FakeResponse(io.BytesIO):
+    def __init__(self, data: bytes, status: int = 200):
+        super().__init__(data)
+        self.status = status
+
     def __enter__(self):
         return self
 
@@ -59,6 +63,44 @@ def test_fetch_non_tls_url_error_does_not_fall_back_to_curl(monkeypatch):
     monkeypatch.setattr(http_fetch.subprocess, "run", lambda *a, **k: calls.append(1))
     assert http_fetch.fetch("https://example.com", 10) is None
     assert calls == []
+
+
+def test_fetch_status_returns_code_and_body_on_success(monkeypatch):
+    monkeypatch.setattr(http_fetch.urllib.request, "urlopen",
+                        lambda req, timeout=30: _FakeResponse(b"hello", status=200))
+    status, body = http_fetch.fetch_status("https://example.com", 10)
+    assert status == 200 and body == b"hello"
+
+
+def test_fetch_status_returns_code_and_body_on_http_error(monkeypatch):
+    def boom(req, timeout=30):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"NoSuchBucket"))
+
+    monkeypatch.setattr(http_fetch.urllib.request, "urlopen", boom)
+    status, body = http_fetch.fetch_status("https://example.com", 10)
+    assert status == 404 and body == b"NoSuchBucket"
+
+
+def test_fetch_status_connection_failure_returns_none_status(monkeypatch):
+    def boom(req, timeout=30):
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(http_fetch.urllib.request, "urlopen", boom)
+    status, body = http_fetch.fetch_status("https://example.com", 10)
+    assert status is None and body == b""
+
+
+def test_fetch_status_falls_back_to_curl_on_cert_failure(monkeypatch):
+    def boom(req, timeout=30):
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED"))
+
+    monkeypatch.setattr(http_fetch.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(http_fetch.shutil, "which", lambda b: "/usr/bin/curl")
+    monkeypatch.setattr(http_fetch.subprocess, "run",
+                        lambda cmd, **k: sp.CompletedProcess(cmd, 0, stdout=b"body-text\n__STATUS__403",
+                                                             stderr=b""))
+    status, body = http_fetch.fetch_status("https://example.com", 10)
+    assert status == 403 and body == b"body-text"
 
 
 def test_fetch_curl_nonzero_exit_returns_none(monkeypatch):

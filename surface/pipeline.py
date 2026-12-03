@@ -1,15 +1,21 @@
 """Orchestrates the full discovery pipeline: passive + active sources -> resolve -> probe live.
 
-    assetfinder ─┐
-    subfinder   ─┤
-    wayback     ─┼─> merge/dedupe ─┬─> dnsx (resolve) ─> httpx (live, multi-port, TLS-SAN) ─┐
-    crt.sh      ─┤                 │                                                        │
-    zone xfer   ─┘   bruteforce ───┘                              new in-scope SAN hosts <──┘
-                      (wildcard-aware)
+    assetfinder, subfinder, wayback, crt.sh, zone xfer, hackertarget, urlscan  ─┐
+                                                                                 ├─> merge/dedupe
+    alterations (permute already-found names) ────────────────────────────────┘
+                     │
+                     ├─> wildcard-aware bruteforce ──┐
+                     │                                ├─> dnsx (resolve) ─> httpx (live, multi-port, TLS-SAN)
+                     └────────────────────────────────┘                        │
+                                                          new in-scope SAN hosts <──┘
+                                                                     │
+                     ASN/PTR/reverse-IP per unique IP (gated by shared-infra) ──> related_infrastructure
+                     takeover check (dangling CNAMEs) ──────────────────────────> takeover_findings
+                     cloud bucket enumeration (S3/GCS/Azure) ───────────────────> cloud_buckets
+                     MX/SPF/DMARC for the apex domain ──────────────────────────> email_security
+                     dnstwist (TLD/typo siblings) -> own resolve+probe ────────> sibling_domains (never merged)
 
-    dnstwist (TLD/typo siblings) -> own resolve+probe -> reported separately, never merged in.
-
-    Scope filter (exclude/include) is applied once, at the end, to both lists.
+    Scope filter (exclude/include) is applied once, at the end, to every host-shaped list.
 """
 from __future__ import annotations
 
@@ -19,9 +25,27 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import bruteforce, crtsh, deps, permutations, runners, wayback, wildcard, zonetransfer
+from . import (
+    alterations,
+    asn,
+    bruteforce,
+    buckets,
+    crtsh,
+    deps,
+    dns_records,
+    hackertarget,
+    permutations,
+    runners,
+    takeover,
+    urlscan,
+    wayback,
+    wildcard,
+    zonetransfer,
+)
 from .runners import ToolUnavailable
 from .scope import ScopeFilter
+
+_GUESSED_ONLY_SOURCES = {"bruteforce", "alterations"}
 
 
 @dataclass
@@ -52,12 +76,33 @@ class HostRecord:
 
 
 @dataclass
+class RelatedHost:
+    """A host found via reverse-IP lookup on one of the target's own (non-shared) IPs — usually
+    a different, unrelated-by-name domain sharing dedicated infrastructure with the target."""
+    host: str
+    ip: str
+    asn: str | None
+    as_name: str | None
+    reason: str = "reverse-ip"
+    live: dict | None = None
+
+    def to_dict(self) -> dict:
+        return {"host": self.host, "ip": self.ip, "asn": self.asn, "as_name": self.as_name,
+                "reason": self.reason, "live": self.live}
+
+
+@dataclass
 class DiscoveryResult:
     target: str
     domain: str | None
     elapsed: float
     hosts: list[HostRecord]
     sibling_domains: list[permutations.SiblingDomain] = field(default_factory=list)
+    related_infrastructure: list[RelatedHost] = field(default_factory=list)
+    asn_info: list[dict] = field(default_factory=list)
+    takeover_findings: list[dict] = field(default_factory=list)
+    cloud_buckets: list[dict] = field(default_factory=list)
+    email_security: dict | None = None
     wildcard_ips: list[str] = field(default_factory=list)
     skipped_tools: dict[str, str] = field(default_factory=dict)  # tool -> manual install hint
 
@@ -73,6 +118,11 @@ class DiscoveryResult:
             "skipped_tools": self.skipped_tools,
             "hosts": [h.to_dict() for h in self.hosts],
             "sibling_domains": [s.to_dict() for s in self.sibling_domains],
+            "related_infrastructure": [r.to_dict() for r in self.related_infrastructure],
+            "asn_info": self.asn_info,
+            "takeover_findings": self.takeover_findings,
+            "cloud_buckets": self.cloud_buckets,
+            "email_security": self.email_security,
         }
 
 
@@ -109,14 +159,71 @@ def _try(fn, skipped: dict[str, str], default):
         return default
 
 
+def _investigate_ip(ip: str, timeout: int, skipped: dict[str, str]) -> dict:
+    info = _try(lambda: asn.asn_for_ip(ip, timeout), skipped, None) or {}
+    ptr = _try(lambda: asn.ptr_for_ip(ip, timeout), skipped, None)
+    return {"ip": ip, "asn": info.get("asn"), "as_name": info.get("as_name"),
+           "country": info.get("country"), "ptr": ptr}
+
+
+def _investigate_infrastructure(resolved: dict[str, list[str]], by_host: dict, domain: str,
+                                 timeout: int, reverse_ip_timeout: int, http_timeout: int,
+                                 extra_ports: str | None, skipped: dict[str, str],
+                                 ) -> tuple[list[dict], list[RelatedHost]]:
+    unique_ips = {ip for ips in resolved.values() for ip in ips
+                 if _is_ipv4_or_v6(ip)}
+    if not unique_ips:
+        return [], []
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        asn_results = list(pool.map(lambda ip: _investigate_ip(ip, timeout, skipped), unique_ips))
+
+    asn_info = [r for r in asn_results if r["asn"]]
+    related: list[RelatedHost] = []
+    prefix_cache: dict[str, list[str]] = {}
+    for row in asn_info:
+        if asn.is_shared_infra(row["as_name"]):
+            continue
+        asn_num = row["asn"]
+        if asn_num not in prefix_cache:
+            prefix_cache[asn_num] = _try(lambda a=asn_num: asn.prefixes_for_asn(a, timeout), skipped, [])
+        row["prefixes"] = prefix_cache[asn_num]
+        new_hosts = _try(lambda ip=row["ip"]: asn.reverse_ip_hosts(ip, reverse_ip_timeout), skipped, set())
+        new_hosts = {h for h in new_hosts if h not in by_host and h != domain}
+        if not new_hosts:
+            continue
+        related_live = _try(lambda hs=new_hosts: runners.run_httpx(hs, http_timeout, extra_ports=extra_ports),
+                            skipped, {})
+        for h in new_hosts:
+            related.append(RelatedHost(host=h, ip=row["ip"], asn=asn_num, as_name=row["as_name"],
+                                       live=related_live.get(h)))
+    return asn_info, related
+
+
+def _is_ipv4_or_v6(ip: str) -> bool:
+    try:
+        ipaddress.ip_address(ip)
+        return True
+    except ValueError:
+        return False
+
+
 def discover(
     target: str, *,
     dns_timeout: int = 180, http_timeout: int = 240,
     assetfinder_timeout: int = 120, subfinder_timeout: int = 180, wayback_timeout: int = 30,
-    crtsh_timeout: int = 30, zonetransfer_timeout: int = 20,
+    crtsh_timeout: int = 30, zonetransfer_timeout: int = 20, hackertarget_timeout: int = 15,
+    urlscan_timeout: int = 20,
     bruteforce_timeout: int = 900, dnstwist_timeout: int = 180,
+    asn_timeout: int = 10, reverse_ip_timeout: int = 15,
+    takeover_dns_timeout: int = 60, takeover_http_timeout: int = 60,
+    buckets_timeout: int = 10, buckets_max_workers: int = 30, buckets_max_base_words: int = 30,
+    dns_records_timeout: int = 10,
     use_wayback: bool = True, use_crtsh: bool = True, use_zonetransfer: bool = True,
+    use_hackertarget: bool = True, use_urlscan: bool = True, use_alterations: bool = True,
     use_bruteforce: bool = True, use_permutations: bool = True,
+    use_asn: bool = True, use_takeover: bool = True, use_buckets: bool = True,
+    use_dns_records: bool = True,
     wordlist_path: str | None = None, wordlist_size: str = "large",
     tld_file: str | None = permutations.DEFAULT_TLD_FILE,
     extra_ports: str | None = "8443,9443,8080",
@@ -141,9 +248,17 @@ def discover(
         live = _try(lambda: runners.run_httpx({host_or_ip}, http_timeout, extra_ports=extra_ports),
                    skipped, {})
         rec = HostRecord(host=host_or_ip, sources=["input"], ips=[host_or_ip], live=live.get(host_or_ip))
+        asn_info, related = ([], [])
+        if use_asn:
+            progress("looking up ASN / PTR / reverse-IP")
+            asn_info, related = _investigate_infrastructure(
+                {host_or_ip: [host_or_ip]}, {host_or_ip: {"input"}}, host_or_ip,
+                asn_timeout, reverse_ip_timeout, http_timeout, extra_ports, skipped)
         hosts = [] if scope.is_excluded(rec.host, rec.ips) else [rec]
+        related = [r for r in related if not scope.is_excluded(r.host)]
         return DiscoveryResult(target=target, domain=None, elapsed=time.monotonic() - start,
-                               hosts=hosts, skipped_tools=skipped)
+                               hosts=hosts, related_infrastructure=related, asn_info=asn_info,
+                               skipped_tools=skipped)
 
     by_host: dict[str, set[str]] = {domain: {"input"}}
     for extra in scope.include_hosts:
@@ -151,14 +266,12 @@ def discover(
 
     # --- passive collectors, in parallel ---
     sources_used = ["assetfinder", "subfinder"]
-    if use_wayback:
-        sources_used.append("wayback")
-    if use_crtsh:
-        sources_used.append("crt.sh")
-    if use_zonetransfer:
-        sources_used.append("zone transfer")
+    for name, flag in (("wayback", use_wayback), ("crt.sh", use_crtsh), ("zone transfer", use_zonetransfer),
+                       ("hackertarget", use_hackertarget), ("urlscan", use_urlscan)):
+        if flag:
+            sources_used.append(name)
     progress(f"enumerating subdomains ({', '.join(sources_used)})")
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         futs = {
             "assetfinder": pool.submit(_try, lambda: runners.run_assetfinder(domain, assetfinder_timeout),
                                        skipped, set()),
@@ -172,18 +285,31 @@ def discover(
         if use_zonetransfer:
             futs["zone transfer"] = pool.submit(
                 _try, lambda: zonetransfer.hostnames_for_domain(domain, zonetransfer_timeout), skipped, set())
+        if use_hackertarget:
+            futs["hackertarget"] = pool.submit(hackertarget.hostnames_for_domain, domain, hackertarget_timeout)
+        if use_urlscan:
+            futs["urlscan"] = pool.submit(urlscan.hostnames_for_domain, domain, urlscan_timeout)
         for source, fut in futs.items():
             for h in fut.result():
                 h = h.strip(".").lower()
                 if h == domain or h.endswith("." + domain):
                     by_host.setdefault(h, set()).add(source)
 
+    # --- smart permutation of already-found names (Amass-style alterations) ---
+    if use_alterations:
+        alt_candidates = alterations.generate(set(by_host), domain)
+        if alt_candidates:
+            progress(f"permuting {len(by_host)} found name(s) into {len(alt_candidates)} new candidate(s)")
+        for h in alt_candidates:
+            by_host.setdefault(h, set()).add("alterations")
+
     # --- wildcard-DNS detection + bruteforce ---
     wildcard_ips: set[str] = set()
     bf_resolved: dict[str, list[str]] = {}
-    if use_bruteforce:
+    if use_bruteforce or use_alterations:
         progress("checking for a wildcard DNS record")
         wildcard_ips = _try(lambda: wildcard.detect(domain, timeout=min(dns_timeout, 30)), skipped, set())
+    if use_bruteforce:
         words = bruteforce.load_wordlist(wordlist_path, wordlist_size)
         progress(f"fuzzing {len(words)} candidate subdomain(s) with dnsx")
         bf_resolved = _try(
@@ -222,6 +348,45 @@ def discover(
                                                        extra_ports=extra_ports), skipped, {})
             live.update(san_live)
 
+    # --- organization infrastructure: ASN, netblocks, PTR, reverse-IP ---
+    asn_info: list[dict] = []
+    related_infrastructure: list[RelatedHost] = []
+    if use_asn:
+        progress(f"looking up ASN / PTR / reverse-IP for {len({ip for v in resolved.values() for ip in v})} IP(s)")
+        asn_info, related_infrastructure = _investigate_infrastructure(
+            resolved, by_host, domain, asn_timeout, reverse_ip_timeout, http_timeout, extra_ports, skipped)
+
+    # --- subdomain takeover check (dangling CNAMEs) ---
+    takeover_findings: list[dict] = []
+    if use_takeover:
+        progress("checking for dangling CNAMEs (subdomain takeover)")
+        takeover_findings = _try(
+            lambda: takeover.check(set(by_host), dns_timeout=takeover_dns_timeout,
+                                   http_timeout=takeover_http_timeout),
+            skipped, [],
+        )
+
+    # --- cloud bucket enumeration (S3 / GCS / Azure) ---
+    cloud_buckets: list[dict] = []
+    if use_buckets:
+        # Prefer labels confirmed by a real source over blind bruteforce/alterations guesses —
+        # "assets"/"backup"/"cdn" actually seen in a real subdomain is a far better bucket-name
+        # signal than an arbitrary wordlist word that happened to resolve.
+        base_words = {domain.split(".")[0]} | {
+            h.split(".")[0] for h, srcs in by_host.items()
+            if h != domain and not (srcs <= _GUESSED_ONLY_SOURCES)
+        }
+        checked_words = min(len(base_words), buckets_max_base_words)
+        progress(f"checking {checked_words} base word(s) (of {len(base_words)} found) "
+                f"for cloud storage buckets across S3/GCS/Azure")
+        cloud_buckets = buckets.scan(base_words, timeout=buckets_timeout, max_workers=buckets_max_workers,
+                                     max_base_words=buckets_max_base_words)
+
+    # --- mail/DNS posture (MX, SPF, DMARC) for the apex domain ---
+    email_security: dict | None = None
+    if use_dns_records:
+        email_security = _try(lambda: dns_records.lookup(domain, dns_records_timeout), skipped, None)
+
     # --- sibling/TLD/typo domains (dnstwist), kept separate ---
     sibling_domains: list[permutations.SiblingDomain] = []
     if use_permutations:
@@ -232,20 +397,25 @@ def discover(
             skipped, [],
         )
 
-    # --- build host records, label (never drop) wildcard-only bruteforce hits ---
+    # --- build host records, label (never drop) wildcard-only guessed hits ---
     hosts = []
     for h, srcs in by_host.items():
         ips = resolved.get(h, [])
-        is_wildcard_only = bool(srcs == {"bruteforce"} and wildcard_ips and ips
+        is_wildcard_only = bool(srcs <= _GUESSED_ONLY_SOURCES and wildcard_ips and ips
                                and set(ips).issubset(wildcard_ips))
         hosts.append(HostRecord(host=h, sources=sorted(srcs), ips=ips, live=live.get(h),
                                 wildcard_match=is_wildcard_only))
     hosts.sort(key=lambda r: (not r.is_live, not r.resolved, r.wildcard_match, r.host))
 
-    # --- scope filter, applied last ---
+    # --- scope filter, applied last, to every host-shaped list ---
     hosts = [r for r in hosts if not scope.is_excluded(r.host, r.ips)]
     sibling_domains = [s for s in sibling_domains if not scope.is_excluded(s.domain, s.ips)]
+    related_infrastructure = [r for r in related_infrastructure if not scope.is_excluded(r.host, [r.ip])]
+    takeover_findings = [f for f in takeover_findings if not scope.is_excluded(f["host"])]
 
     return DiscoveryResult(target=target, domain=domain, elapsed=time.monotonic() - start,
                            hosts=hosts, sibling_domains=sibling_domains,
+                           related_infrastructure=related_infrastructure, asn_info=asn_info,
+                           takeover_findings=takeover_findings, cloud_buckets=cloud_buckets,
+                           email_security=email_security,
                            wildcard_ips=sorted(wildcard_ips), skipped_tools=skipped)

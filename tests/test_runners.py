@@ -66,6 +66,60 @@ def test_run_dnsx_skips_unresolved_and_malformed_lines(monkeypatch):
     assert resolved == {"b.example.com": ["1.1.1.1"]}
 
 
+def test_run_dnsx_merges_a_and_aaaa_by_default(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/dnsx")
+    out = '{"host":"a.example.com","a":["1.2.3.4"],"aaaa":["2a00::1","2a00::2"]}\n'
+    monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: _Result(out))
+    resolved = runners.run_dnsx({"a.example.com"})
+    assert resolved == {"a.example.com": ["1.2.3.4", "2a00::1", "2a00::2"]}
+
+
+def test_run_dnsx_default_passes_aaaa_flag(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/dnsx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_dnsx({"a.example.com"})
+    assert "-aaaa" in captured["cmd"]
+
+
+def test_run_dnsx_aaaa_can_be_disabled(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/dnsx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_dnsx({"a.example.com"}, include_aaaa=False)
+    assert "-aaaa" not in captured["cmd"]
+
+
+def test_run_dnsx_cname_parses_list_field(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/dnsx")
+    out = '{"host":"www.example.com","cname":["example.github.io."]}\n'
+    monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: _Result(out))
+    assert runners.run_dnsx_cname({"www.example.com"}) == {"www.example.com": "example.github.io"}
+
+
+def test_run_dnsx_cname_empty_hosts_short_circuits(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: calls.append(1))
+    assert runners.run_dnsx_cname(set()) == {}
+    assert calls == []
+
+
+def test_run_dnsx_cname_missing_binary_raises(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: None)
+    with pytest.raises(runners.ToolUnavailable):
+        runners.run_dnsx_cname({"a.example.com"})
+
+
 def test_run_httpx_parses_json_lines_and_prefers_input_field(monkeypatch):
     monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
     out = ('{"input":"a.example.com","host":"1.2.3.4:443","url":"https://a.example.com",'
@@ -76,7 +130,35 @@ def test_run_httpx_parses_json_lines_and_prefers_input_field(monkeypatch):
     assert live == {"a.example.com": {"url": "https://a.example.com", "status_code": 200,
                                        "title": "Home", "webserver": "nginx", "tech": ["nginx", "PHP"],
                                        "ips": ["1.2.3.4"],
-                                       "tls_sans": ["a.example.com", "www.a.example.com"]}}
+                                       "tls_sans": ["a.example.com", "www.a.example.com"],
+                                       "body_preview": None}}
+
+
+def test_run_httpx_body_preview_flag_and_field(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result('{"input":"bucket.s3.amazonaws.com","body_preview":"NoSuchBucket..."}\n')
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    live = runners.run_httpx({"bucket.s3.amazonaws.com"}, body_preview=300)
+    assert "-body-preview" in captured["cmd"] and "300" in captured["cmd"]
+    assert live["bucket.s3.amazonaws.com"]["body_preview"] == "NoSuchBucket..."
+
+
+def test_run_httpx_body_preview_omitted_by_default(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"})
+    assert "-body-preview" not in captured["cmd"]
 
 
 def test_run_httpx_defaults_to_tls_grab(monkeypatch):

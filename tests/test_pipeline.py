@@ -25,6 +25,16 @@ def _quiet_stages(monkeypatch):
     monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {})
     monkeypatch.setattr(pipeline.runners, "run_httpx", lambda hosts, timeout, **k: {})
     monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [])
+    monkeypatch.setattr(pipeline.hackertarget, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.urlscan, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.alterations, "generate", lambda found, domain, **k: set())
+    monkeypatch.setattr(pipeline.asn, "asn_for_ip", lambda ip, timeout: None)
+    monkeypatch.setattr(pipeline.asn, "ptr_for_ip", lambda ip, timeout: None)
+    monkeypatch.setattr(pipeline.asn, "prefixes_for_asn", lambda a, timeout: [])
+    monkeypatch.setattr(pipeline.asn, "reverse_ip_hosts", lambda ip, timeout: set())
+    monkeypatch.setattr(pipeline.takeover, "check", lambda hosts, **k: [])
+    monkeypatch.setattr(pipeline.buckets, "scan", lambda words, **k: [])
+    monkeypatch.setattr(pipeline.dns_records, "lookup", lambda domain, timeout: {"mx": [], "spf": None, "dmarc": None})
 
 
 def test_normalize_target_ip():
@@ -295,3 +305,148 @@ def test_discover_scope_exclude_also_filters_sibling_domains(monkeypatch):
                       scope=ScopeFilter(exclude=["unrelated-business.com"]))
 
     assert result.sibling_domains == []
+
+
+def test_discover_alterations_merge_into_hosts_and_resolve(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"api-dev.example.com"})
+    monkeypatch.setattr(pipeline.alterations, "generate",
+                        lambda found, domain, **k: {"api-staging.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["api-staging.example.com"].sources == ["alterations"]
+    assert by_host["api-staging.example.com"].resolved is True
+
+
+def test_discover_alterations_wildcard_only_hit_is_labeled(monkeypatch):
+    monkeypatch.setattr(pipeline.wildcard, "detect", lambda domain, timeout: {"203.0.113.9"})
+    monkeypatch.setattr(pipeline.alterations, "generate",
+                        lambda found, domain, **k: {"guessed.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx",
+                        lambda hosts, timeout: {h: ["203.0.113.9"] for h in hosts})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    rec = next(h for h in result.hosts if h.host == "guessed.example.com")
+    assert rec.wildcard_match is True
+
+
+def test_discover_asn_stage_populates_asn_info_and_related_infrastructure(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"a.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["9.9.9.9"] for h in hosts})
+    monkeypatch.setattr(pipeline.asn, "asn_for_ip",
+                        lambda ip, timeout: {"asn": "64500", "as_name": "ACME-CORP", "country": "US"})
+    monkeypatch.setattr(pipeline.asn, "ptr_for_ip", lambda ip, timeout: "host.acme-corp.com")
+    monkeypatch.setattr(pipeline.asn, "prefixes_for_asn", lambda a, timeout: ["9.9.9.0/24"])
+    monkeypatch.setattr(pipeline.asn, "reverse_ip_hosts", lambda ip, timeout: {"other.acme-corp.com"})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"other.acme-corp.com":
+                                                     {"status_code": 200, "url": "https://other.acme-corp.com"}}
+                        if "other.acme-corp.com" in hosts else {})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert result.asn_info and result.asn_info[0]["asn"] == "64500"
+    assert result.asn_info[0]["prefixes"] == ["9.9.9.0/24"]
+    related = {r.host: r for r in result.related_infrastructure}
+    assert "other.acme-corp.com" in related
+    assert related["other.acme-corp.com"].live["status_code"] == 200
+
+
+def test_discover_asn_stage_skips_reverse_ip_for_shared_infra(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"a.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.1.1.1"] for h in hosts})
+    monkeypatch.setattr(pipeline.asn, "asn_for_ip",
+                        lambda ip, timeout: {"asn": "13335", "as_name": "CLOUDFLARENET", "country": "US"})
+    monkeypatch.setattr(pipeline.asn, "ptr_for_ip", lambda ip, timeout: None)
+    calls = []
+    monkeypatch.setattr(pipeline.asn, "reverse_ip_hosts", lambda ip, timeout: calls.append(ip) or set())
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert calls == []
+    assert result.related_infrastructure == []
+    assert result.asn_info[0]["as_name"] == "CLOUDFLARENET"
+
+
+def test_discover_takeover_findings_are_scope_filtered(monkeypatch):
+    monkeypatch.setattr(pipeline.takeover, "check",
+                        lambda hosts, **k: [{"host": "old.example.com", "cname": "x.fly.dev",
+                                            "service": "Fly.io", "confidence": "likely", "evidence": "e"}])
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      scope=ScopeFilter(exclude=["old.example.com"]))
+
+    assert result.takeover_findings == []
+
+
+def test_discover_takeover_findings_pass_through_when_in_scope(monkeypatch):
+    monkeypatch.setattr(pipeline.takeover, "check",
+                        lambda hosts, **k: [{"host": "old.example.com", "cname": "x.fly.dev",
+                                            "service": "Fly.io", "confidence": "likely", "evidence": "e"}])
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert len(result.takeover_findings) == 1
+    assert result.takeover_findings[0]["host"] == "old.example.com"
+
+
+def test_discover_buckets_stage_uses_domain_and_host_labels(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"assets.example.com"})
+    captured = {}
+
+    def fake_scan(words, **k):
+        captured["words"] = words
+        return [{"provider": "s3", "name": "example-assets", "url": "https://...", "status": "public"}]
+
+    monkeypatch.setattr(pipeline.buckets, "scan", fake_scan)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert "example" in captured["words"]
+    assert "assets" in captured["words"]
+    assert result.cloud_buckets[0]["status"] == "public"
+
+
+def test_discover_buckets_stage_excludes_guessed_only_labels(monkeypatch):
+    """A bruteforce/alterations-only hit is an arbitrary wordlist word that happened to resolve
+    — a far weaker bucket-name signal than a label confirmed by a real source. Must be excluded
+    from the (capped) base-word set so real signal isn't crowded out by wordlist noise."""
+    monkeypatch.setattr(pipeline.bruteforce, "resolve_candidates",
+                        lambda domain, words, timeout, skip=None: {"randomword.example.com": ["1.2.3.4"]})
+    captured = {}
+
+    def fake_scan(words, **k):
+        captured["words"] = words
+        return []
+
+    monkeypatch.setattr(pipeline.buckets, "scan", fake_scan)
+    discover("example.com", use_permutations=False)
+
+    assert "randomword" not in captured["words"]
+
+
+def test_discover_email_security_populated_from_dns_records(monkeypatch):
+    monkeypatch.setattr(pipeline.dns_records, "lookup",
+                        lambda domain, timeout: {"mx": ["mail.example.com"], "spf": "v=spf1 ~all", "dmarc": None})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert result.email_security == {"mx": ["mail.example.com"], "spf": "v=spf1 ~all", "dmarc": None}
+
+
+def test_discover_ip_target_also_investigates_infrastructure(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"93.184.216.34": {"status_code": 200}})
+    monkeypatch.setattr(pipeline.asn, "asn_for_ip",
+                        lambda ip, timeout: {"asn": "64500", "as_name": "ACME-CORP", "country": "US"})
+    monkeypatch.setattr(pipeline.asn, "ptr_for_ip", lambda ip, timeout: "host.acme-corp.com")
+    monkeypatch.setattr(pipeline.asn, "prefixes_for_asn", lambda a, timeout: [])
+    monkeypatch.setattr(pipeline.asn, "reverse_ip_hosts", lambda ip, timeout: {"sibling.acme-corp.com"})
+
+    result = discover("93.184.216.34")
+
+    assert result.asn_info and result.asn_info[0]["as_name"] == "ACME-CORP"
+    assert any(r.host == "sibling.acme-corp.com" for r in result.related_infrastructure)

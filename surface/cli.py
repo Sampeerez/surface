@@ -13,8 +13,10 @@ from .scope import ScopeFilter, load_pattern_file
 
 _EPILOG = """\
 Authorized targets only. This tool actively queries third-party DNS resolvers, brute-forces
-subdomains, fuzzes sibling/TLD/typo domains, and sends real HTTP(S) requests to every live host
-it finds. Only point it at domains/IPs you own or are explicitly authorized to test.
+subdomains, fuzzes sibling/TLD/typo domains, looks up the organization's ASN/netblocks and
+reverse-IP neighbors, probes for subdomain takeover and public cloud buckets, and sends real
+HTTP(S) requests to every live host it finds. Only point it at domains/IPs you own or are
+explicitly authorized to test.
 
 Examples:
   surface example.com
@@ -48,9 +50,19 @@ def build_parser() -> argparse.ArgumentParser:
     stages.add_argument("--no-wayback", action="store_true", help="skip Wayback Machine hostname mining")
     stages.add_argument("--no-crtsh", action="store_true", help="skip certificate-transparency (crt.sh)")
     stages.add_argument("--no-zonetransfer", action="store_true", help="skip the AXFR zone-transfer attempt")
+    stages.add_argument("--no-hackertarget", action="store_true", help="skip HackerTarget's passive lookup")
+    stages.add_argument("--no-urlscan", action="store_true", help="skip urlscan.io's passive search")
+    stages.add_argument("--no-alterations", action="store_true",
+                        help="skip permuting already-found names (env words, numbers, suffixes)")
     stages.add_argument("--no-bruteforce", action="store_true", help="skip subdomain fuzzing/bruteforce")
     stages.add_argument("--no-permutations", action="store_true",
                         help="skip sibling/TLD/typo domain fuzzing (dnstwist)")
+    stages.add_argument("--no-asn", action="store_true",
+                        help="skip ASN/netblock/PTR/reverse-IP organization-infrastructure lookup")
+    stages.add_argument("--no-takeover", action="store_true", help="skip subdomain takeover detection")
+    stages.add_argument("--no-buckets", action="store_true", help="skip cloud storage bucket enumeration")
+    stages.add_argument("--no-dns-records", action="store_true",
+                        help="skip MX/SPF/DMARC mail-posture lookup")
     stages.add_argument("--no-autoinstall", action="store_true",
                         help="don't try to install missing tools via brew/go/pip")
     stages.add_argument("--ports", metavar="PORTS", default="8443,9443,8080",
@@ -86,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
     to.add_argument("--zonetransfer-timeout", type=int, default=20, metavar="SEC")
     to.add_argument("--bruteforce-timeout", type=int, default=900, metavar="SEC")
     to.add_argument("--dnstwist-timeout", type=int, default=180, metavar="SEC")
+    to.add_argument("--hackertarget-timeout", type=int, default=15, metavar="SEC")
+    to.add_argument("--urlscan-timeout", type=int, default=20, metavar="SEC")
+    to.add_argument("--asn-timeout", type=int, default=10, metavar="SEC")
+    to.add_argument("--reverse-ip-timeout", type=int, default=15, metavar="SEC")
+    to.add_argument("--buckets-timeout", type=int, default=10, metavar="SEC")
 
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
     return p
@@ -151,13 +168,25 @@ def main(argv: list[str] | None = None) -> int:
         wayback_timeout=args.wayback_timeout,
         crtsh_timeout=args.crtsh_timeout,
         zonetransfer_timeout=args.zonetransfer_timeout,
+        hackertarget_timeout=args.hackertarget_timeout,
+        urlscan_timeout=args.urlscan_timeout,
         bruteforce_timeout=args.bruteforce_timeout,
         dnstwist_timeout=args.dnstwist_timeout,
+        asn_timeout=args.asn_timeout,
+        reverse_ip_timeout=args.reverse_ip_timeout,
+        buckets_timeout=args.buckets_timeout,
         use_wayback=not args.no_wayback,
         use_crtsh=not args.no_crtsh,
         use_zonetransfer=not args.no_zonetransfer,
+        use_hackertarget=not args.no_hackertarget,
+        use_urlscan=not args.no_urlscan,
+        use_alterations=not args.no_alterations,
         use_bruteforce=not args.no_bruteforce,
         use_permutations=not args.no_permutations,
+        use_asn=not args.no_asn,
+        use_takeover=not args.no_takeover,
+        use_buckets=not args.no_buckets,
+        use_dns_records=not args.no_dns_records,
         wordlist_path=args.wordlist,
         wordlist_size=args.wordlist_size,
         extra_ports=args.ports or None,

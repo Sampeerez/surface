@@ -36,15 +36,18 @@ def run_subfinder(domain: str, timeout: int = 180) -> set[str]:
     return {line.strip().lower() for line in out.stdout.splitlines() if line.strip()}
 
 
-def run_dnsx(hosts: set[str] | list[str], timeout: int = 180) -> dict[str, list[str]]:
-    """host -> resolved A-record IPs. A host that doesn't resolve is left out entirely."""
+def run_dnsx(hosts: set[str] | list[str], timeout: int = 180, *, include_aaaa: bool = True) -> dict[str, list[str]]:
+    """host -> resolved IPs (A and, by default, AAAA together). A host that doesn't resolve at
+    all is left out entirely."""
     if not hosts:
         return {}
     binary = _binary_path("dnsx")
     stdin = "\n".join(sorted(hosts))
+    cmd = [binary, "-silent", "-json", "-a"]
+    if include_aaaa:
+        cmd.append("-aaaa")
     try:
-        out = subprocess.run([binary, "-silent", "-json", "-a"], input=stdin,
-                              capture_output=True, timeout=timeout, text=True)
+        out = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout, text=True)
     except subprocess.TimeoutExpired:
         return {}
     resolved: dict[str, list[str]] = {}
@@ -57,14 +60,42 @@ def run_dnsx(hosts: set[str] | list[str], timeout: int = 180) -> dict[str, list[
         except ValueError:
             continue
         host = row.get("host")
-        ips = row.get("a") or []
+        ips = (row.get("a") or []) + (row.get("aaaa") or [])
         if host and ips:
             resolved[host.lower()] = ips
     return resolved
 
 
+def run_dnsx_cname(hosts: set[str] | list[str], timeout: int = 180) -> dict[str, str]:
+    """host -> its CNAME target, for hosts that have one. Used by the takeover check: a host
+    with a CNAME pointing at a known-dangling service pattern is worth a closer look."""
+    if not hosts:
+        return {}
+    binary = _binary_path("dnsx")
+    stdin = "\n".join(sorted(hosts))
+    try:
+        out = subprocess.run([binary, "-silent", "-json", "-cname"], input=stdin,
+                              capture_output=True, timeout=timeout, text=True)
+    except subprocess.TimeoutExpired:
+        return {}
+    cnames: dict[str, str] = {}
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        host, cname = row.get("host"), row.get("cname")
+        if host and cname:
+            cnames[host.lower()] = (cname[0] if isinstance(cname, list) else cname).rstrip(".").lower()
+    return cnames
+
+
 def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
-             extra_ports: str | None = None, tls_grab: bool = True) -> dict[str, dict]:
+             extra_ports: str | None = None, tls_grab: bool = True,
+             body_preview: int | None = None) -> dict[str, dict]:
     """host -> {url, status_code, title, webserver, tech, ips, tls_sans}. A host with no live
     HTTP(S) service is left out entirely.
 
@@ -75,6 +106,10 @@ def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
     httpx's own `-ports` flag REPLACES the default 80/443 instead of adding to them (verified
     live) — the defaults are spelled out explicitly here so extra_ports only ever adds, never
     silently drops the default-port probe.
+
+    body_preview, when set, adds the first N chars of the response body as "body_preview" —
+    only requested by callers that need to text-match a fingerprint (e.g. takeover detection);
+    left off by default to keep the normal probe payload small.
     """
     if not hosts:
         return {}
@@ -85,6 +120,8 @@ def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
         cmd.append("-tls-grab")
     if extra_ports:
         cmd += ["-ports", f"http:80,https:443,{extra_ports}"]
+    if body_preview:
+        cmd += ["-body-preview", str(body_preview)]
     try:
         out = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout, text=True)
     except subprocess.TimeoutExpired:
@@ -110,5 +147,6 @@ def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
             "tech": row.get("tech") or [],
             "ips": row.get("a") or [],
             "tls_sans": tls.get("subject_an") or [],
+            "body_preview": row.get("body_preview"),
         }
     return live

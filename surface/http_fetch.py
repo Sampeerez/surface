@@ -34,3 +34,42 @@ def fetch(url: str, timeout: int) -> bytes | None:
     except Exception:
         return None
     return out.stdout if out.returncode == 0 else None
+
+
+def fetch_status(url: str, timeout: int) -> tuple[int | None, bytes]:
+    """GET url, returning (status_code, body) — status is None when the request never got a
+    response at all (DNS failure, connection refused, timeout), as opposed to an HTTP error
+    status, which IS returned normally (needed to tell "doesn't exist" from "exists, private")."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()
+        except Exception:
+            body = b""
+        return e.code, body
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, Exception) and "CERTIFICATE_VERIFY_FAILED" in str(e.reason):
+            return _fetch_status_via_curl(url, timeout)
+        return None, b""
+    except (TimeoutError, OSError):
+        return None, b""
+
+
+def _fetch_status_via_curl(url: str, timeout: int) -> tuple[int | None, bytes]:
+    if not shutil.which("curl"):
+        return None, b""
+    try:
+        out = subprocess.run(["curl", "-s", "-A", UA, "-o", "-", "-w", "\n__STATUS__%{http_code}", url],
+                             capture_output=True, timeout=timeout)
+    except Exception:
+        return None, b""
+    if out.returncode != 0:
+        return None, b""
+    body, _, status = out.stdout.rpartition(b"\n__STATUS__")
+    try:
+        return int(status), body
+    except ValueError:
+        return None, b""
