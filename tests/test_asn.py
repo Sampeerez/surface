@@ -95,6 +95,19 @@ def test_reverse_ip_hosts_rate_limit_message_treated_as_empty(monkeypatch):
     assert asn.reverse_ip_hosts("8.8.8.8") == set()
 
 
+def test_reverse_ip_hosts_no_results_message_not_treated_as_a_hostname(monkeypatch):
+    """Reproduced live: HackerTarget's reverseiplookup, when nothing shares the IP, returns
+    "No DNS A records found" — different wording from hostsearch's "error ..." no-results
+    message, and without this guard it was silently treated as a real hostname."""
+    monkeypatch.setattr(asn, "fetch", lambda url, timeout: b"No DNS A records found")
+    assert asn.reverse_ip_hosts("4.23.39.254") == set()
+
+
+def test_reverse_ip_hosts_skips_lines_without_a_dot(monkeypatch):
+    monkeypatch.setattr(asn, "fetch", lambda url, timeout: b"not-a-hostname-at-all\na.example.com\n")
+    assert asn.reverse_ip_hosts("1.2.3.4") == {"a.example.com"}
+
+
 def test_ptr_for_ip_raises_when_dnspython_missing(monkeypatch):
     monkeypatch.setattr(asn, "_dnspython_available", lambda: False)
     with pytest.raises(ToolUnavailable):

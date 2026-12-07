@@ -9,6 +9,7 @@ from . import config, deps
 from .console import Colors as C
 from .console import eprint
 from .diff import compare
+from .html_report import write_html
 from .pipeline import DiscoveryResult, discover
 from .report import DisplayFilter, apply_filter, print_diff, print_report, write_json
 from .scope import ScopeFilter, load_pattern_file
@@ -50,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="one target per line — runs the whole pipeline for each")
     p.add_argument("--json-out", metavar="PATH", help="write the full result as JSON to this path "
                    "(a JSON array when --targets-file is used)")
+    p.add_argument("--html-out", metavar="PATH",
+                   help="write a self-contained dark-themed HTML report (single-target runs only)")
     p.add_argument("--diff", metavar="PATH",
                    help="compare against a previous --json-out result (single-target runs only)")
 
@@ -237,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("give a target, or --targets-file")
     if args.diff and len(targets) > 1:
         parser.error("--diff only supports a single target, not --targets-file")
+    if args.html_out and len(targets) > 1:
+        parser.error("--html-out only supports a single target, not --targets-file")
 
     eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
            f"Authorized targets only.{C.END}")
@@ -255,6 +260,10 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.diff, encoding="utf-8") as f:
             previous = json.load(f)
         print_diff(compare(previous, results[0].to_dict()))
+
+    if args.html_out:
+        write_html(results[0], args.html_out)
+        eprint(f"{C.GR}HTML report written to {args.html_out}{C.END}")
 
     if args.json_out:
         if len(results) == 1:

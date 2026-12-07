@@ -85,7 +85,12 @@ def reverse_ip_hosts(ip: str, timeout: int = 15) -> set[str]:
     hosts: set[str] = set()
     for line in raw.decode("utf-8", "replace").splitlines():
         line = line.strip().lower()
-        if not line or "error" in line or "api count exceeded" in line:
+        # "No DNS A records found" (verified live) is this endpoint's own no-results message —
+        # distinct wording from hostsearch's "error ..." — plus a sanity check that the line
+        # actually looks like a hostname, since any future API wording change must never be
+        # silently treated as a real, resolvable host.
+        if (not line or " " in line or "." not in line
+                or "error" in line or "api count exceeded" in line):
             continue
         hosts.add(line)
     return hosts

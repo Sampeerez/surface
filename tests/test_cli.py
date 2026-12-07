@@ -144,3 +144,22 @@ def test_main_explicit_flag_wins_over_profile(monkeypatch):
     # opposite explicit intent must still win over the profile default.
     cli.main(["example.com", "--profile", "quick", "--wordlist-size", "large", "--no-autoinstall"])
     assert captured["wordlist_size"] == "large"
+
+
+def test_main_writes_html_report(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "discover",
+                        lambda target, **k: _fake_result(target, hosts=[
+                            HostRecord(host="a.example.com", live={"status_code": 200}, ips=["1.1.1.1"])]))
+    out = tmp_path / "report.html"
+    cli.main(["example.com", "--html-out", str(out), "--no-autoinstall"])
+    content = out.read_text()
+    assert content.startswith("<!doctype html>")
+    assert "a.example.com" in content
+
+
+def test_main_html_out_rejected_with_targets_file(tmp_path, capsys):
+    p = tmp_path / "targets.txt"
+    p.write_text("example.com\nexample.org\n")
+    with pytest.raises(SystemExit):
+        cli.main(["--targets-file", str(p), "--html-out", "out.html", "--no-autoinstall"])
+    assert "single target" in capsys.readouterr().err.lower()
