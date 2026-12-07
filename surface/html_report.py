@@ -59,6 +59,10 @@ tr:last-child td{border-bottom:none}
 .tech{color:var(--mut);font-size:12px}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
 footer{text-align:center;color:var(--mut);font-size:11.5px;padding:20px}
+.shots{display:flex;flex-wrap:wrap;gap:14px}
+.shot{width:220px}
+.shot img{width:100%;border-radius:8px;border:1px solid var(--line);display:block}
+.shot-url{color:var(--mut);font-size:11.5px;margin-top:5px;overflow-wrap:anywhere}
 """
 
 
@@ -204,6 +208,37 @@ def _mail_section(result: DiscoveryResult) -> str:
     return _section("Mail / DNS posture", body)
 
 
+def _open_ports_section(result: DiscoveryResult) -> str:
+    if not result.open_ports:
+        return ""
+    total = sum(len(p) for p in result.open_ports.values())
+    rows = "".join(
+        f"<tr><td>{_e(host)}</td><td class='mono'>{_e(', '.join(str(p) for p in ports))}</td></tr>"
+        for host, ports in sorted(result.open_ports.items())
+    )
+    table = f"<table><thead><tr><th>Host</th><th>Open ports</th></tr></thead><tbody>{rows}</tbody></table>"
+    return _section(f"Full port scan ({total} open port(s) on {len(result.open_ports)} host(s))", table)
+
+
+def _screenshots_section(result: DiscoveryResult) -> str:
+    if not result.screenshots:
+        return ""
+    import os
+
+    attempted = sum(1 for h in result.hosts if h.is_live)
+    cards = "".join(
+        f"<div class='shot'><a href='file://{_e(os.path.abspath(path))}' target='_blank' "
+        f"rel='noopener'><img src='file://{_e(os.path.abspath(path))}' loading='lazy' "
+        f"alt='{_e(url)}'></a><div class='shot-url'>{_e(url)}</div></div>"
+        for url, path in sorted(result.screenshots.items())
+    )
+    hint = ("The rest failed to load in a headless browser (blocked/malformed response, "
+           "timeout, ...) — not a surface bug, just what the target served."
+           if len(result.screenshots) < attempted else "")
+    return _section(f"Screenshots ({len(result.screenshots)} of {attempted} live host(s))",
+                    f"<div class='shots'>{cards}</div>", hint=hint)
+
+
 def render(result: DiscoveryResult) -> str:
     resolved = sum(1 for h in result.hosts if h.resolved)
     live = sum(1 for h in result.hosts if h.is_live)
@@ -226,6 +261,8 @@ def render(result: DiscoveryResult) -> str:
         _related_infra_section(result),
         _siblings_section(result),
         _mail_section(result),
+        _open_ports_section(result),
+        _screenshots_section(result),
     ]
 
     return f"""<!doctype html>

@@ -175,9 +175,24 @@ def test_apply_filter_keeps_new_fields_untouched():
                                         "confidence": "likely", "evidence": "e"}],
                      cloud_buckets=[{"provider": "s3", "name": "n", "url": "u", "status": "public"}],
                      asn_info=[{"ip": "1.1.1.1", "asn": "1", "as_name": "X"}],
-                     email_security={"mx": [], "spf": None, "dmarc": None})
+                     email_security={"mx": [], "spf": None, "dmarc": None},
+                     screenshots={"https://a.example.com": "/tmp/a.jpeg"},
+                     open_ports={"a.example.com": [22, 80, 443]})
     out = apply_filter(result, DisplayFilter(live_only=True))
     assert out.takeover_findings == result.takeover_findings
     assert out.cloud_buckets == result.cloud_buckets
     assert out.asn_info == result.asn_info
     assert out.email_security == result.email_security
+    assert out.screenshots == result.screenshots
+    assert out.open_ports == result.open_ports
+
+
+def test_print_report_shows_open_ports_and_screenshots(capsys):
+    result = _result([], open_ports={"a.example.com": [22, 80, 443]},
+                     screenshots={"https://a.example.com": "/tmp/a.jpeg"})
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "Full port scan" in out
+    assert "22" in out and "80" in out and "443" in out
+    assert "Screenshots" in out
+    assert "/tmp/a.jpeg" in out

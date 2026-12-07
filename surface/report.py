@@ -53,6 +53,7 @@ def apply_filter(result: DiscoveryResult, flt: DisplayFilter) -> DiscoveryResult
                            related_infrastructure=result.related_infrastructure,
                            asn_info=result.asn_info, takeover_findings=result.takeover_findings,
                            cloud_buckets=result.cloud_buckets, email_security=result.email_security,
+                           screenshots=result.screenshots, open_ports=result.open_ports,
                            wildcard_ips=result.wildcard_ips, skipped_tools=result.skipped_tools)
 
 
@@ -184,6 +185,24 @@ def print_report(result: DiscoveryResult) -> None:
         print(f"  SPF: {spf_color}{es.get('spf') or 'not configured'}{C.END}")
         dmarc_color = C.G if es.get("dmarc") else C.Y
         print(f"  DMARC: {dmarc_color}{es.get('dmarc') or 'not configured'}{C.END}")
+
+    if result.open_ports:
+        print()
+        total = sum(len(p) for p in result.open_ports.values())
+        print(f"{C.BOLD}── Full port scan ({total} open port(s) on {len(result.open_ports)} "
+              f"host(s)) ──{C.END}")
+        for host, ports in sorted(result.open_ports.items()):
+            print(f"  {C.GR}▸{C.END} {host}  {', '.join(str(p) for p in ports)}")
+
+    if result.screenshots:
+        attempted = sum(1 for h in result.hosts if h.is_live)
+        print()
+        print(f"{C.BOLD}── Screenshots ({len(result.screenshots)} of {attempted} live host(s)) ──{C.END}")
+        if len(result.screenshots) < attempted:
+            print(f"{C.DIM}The rest failed to load in a headless browser (blocked/malformed "
+                  f"response, timeout, ...) — not a surface bug, just what the target served.{C.END}")
+        for url, path in sorted(result.screenshots.items()):
+            print(f"  {C.GR}▸{C.END} {url}  ->  {path}")
     print()
 
 

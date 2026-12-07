@@ -35,7 +35,9 @@ from . import (
     dns_records,
     hackertarget,
     permutations,
+    portscan,
     runners,
+    screenshots,
     takeover,
     urlscan,
     wayback,
@@ -103,6 +105,8 @@ class DiscoveryResult:
     takeover_findings: list[dict] = field(default_factory=list)
     cloud_buckets: list[dict] = field(default_factory=list)
     email_security: dict | None = None
+    screenshots: dict[str, str] = field(default_factory=dict)  # url -> local image path
+    open_ports: dict[str, list[int]] = field(default_factory=dict)  # host -> open TCP ports
     wildcard_ips: list[str] = field(default_factory=list)
     skipped_tools: dict[str, str] = field(default_factory=dict)  # tool -> manual install hint
 
@@ -123,6 +127,8 @@ class DiscoveryResult:
             "takeover_findings": self.takeover_findings,
             "cloud_buckets": self.cloud_buckets,
             "email_security": self.email_security,
+            "screenshots": self.screenshots,
+            "open_ports": self.open_ports,
         }
 
 
@@ -148,6 +154,8 @@ _PY_PACKAGE_HINTS = {
 def _hint_for(name: str) -> str:
     if name in deps.TOOLS:
         return deps.TOOLS[name][3]
+    if name in deps.OPTIONAL_TOOLS:
+        return deps.OPTIONAL_TOOLS[name][3]
     return _PY_PACKAGE_HINTS.get(name, f"pip install {name}")
 
 
@@ -221,11 +229,15 @@ def discover(
     takeover_dns_timeout: int = 60, takeover_http_timeout: int = 60,
     buckets_timeout: int = 10, buckets_max_workers: int = 30, buckets_max_base_words: int = 30,
     dns_records_timeout: int = 10,
+    screenshots_timeout: int = 600, screenshots_threads: int = 6, screenshots_page_timeout: int = 30,
     use_wayback: bool = True, use_crtsh: bool = True, use_zonetransfer: bool = True,
     use_hackertarget: bool = True, use_urlscan: bool = True, use_alterations: bool = True,
     use_bruteforce: bool = True, use_permutations: bool = True,
     use_asn: bool = True, use_takeover: bool = True, use_buckets: bool = True,
     use_dns_records: bool = True,
+    use_screenshots: bool = False, screenshots_out_dir: str | None = None,
+    use_full_port_scan: bool = False, full_port_scan_spec: str = "1000",
+    full_port_scan_timeout: int = 1800, full_port_scan_rate: int | None = None,
     wordlist_path: str | None = None, wordlist_size: str = "large",
     tld_file: str | None = permutations.DEFAULT_TLD_FILE,
     extra_ports: str | None = "8443,9443,8080",
@@ -372,6 +384,17 @@ def discover(
             resolved, by_host, domain, asn_timeout, reverse_ip_timeout, http_timeout, extra_ports,
             skipped, net)
 
+    # --- full TCP port scan (naabu), opt-in only — noisier than everything else by default ---
+    open_ports: dict[str, list[int]] = {}
+    if use_full_port_scan and resolved:
+        progress(f"full port scan ({full_port_scan_spec}) on {len(resolved)} resolved host(s)")
+        open_ports = _try(
+            lambda: portscan.scan(set(resolved), top_ports=full_port_scan_spec,
+                                  timeout=full_port_scan_timeout, rate=full_port_scan_rate,
+                                  proxy=proxy, resolvers=resolvers),
+            skipped, {},
+        )
+
     # --- subdomain takeover check (dangling CNAMEs) ---
     takeover_findings: list[dict] = []
     if use_takeover:
@@ -413,6 +436,20 @@ def discover(
             skipped, [],
         )
 
+    # --- screenshots (gowitness), opt-in only ---
+    shots: dict[str, str] = {}
+    if use_screenshots:
+        urls = {info["url"] for info in live.values() if info.get("url")}
+        if urls:
+            progress(f"screenshotting {len(urls)} live host(s) with gowitness")
+            out_dir = screenshots_out_dir or f"./surface-screenshots-{domain}"
+            shots = _try(
+                lambda: screenshots.capture(urls, out_dir, timeout=screenshots_timeout,
+                                            threads=screenshots_threads,
+                                            per_page_timeout=screenshots_page_timeout),
+                skipped, {},
+            )
+
     # --- build host records, label (never drop) wildcard-only guessed hits ---
     hosts = []
     for h, srcs in by_host.items():
@@ -433,5 +470,5 @@ def discover(
                            hosts=hosts, sibling_domains=sibling_domains,
                            related_infrastructure=related_infrastructure, asn_info=asn_info,
                            takeover_findings=takeover_findings, cloud_buckets=cloud_buckets,
-                           email_security=email_security,
+                           email_security=email_security, screenshots=shots, open_ports=open_ports,
                            wildcard_ips=sorted(wildcard_ips), skipped_tools=skipped)

@@ -76,6 +76,24 @@ def test_render_shows_mail_posture():
     assert "missing" in out.lower()
 
 
+def test_render_shows_open_ports_section():
+    out = render(_result([], open_ports={"a.example.com": [22, 80, 443]}))
+    assert "Full port scan" in out
+    assert "a.example.com" in out and "22, 80, 443" in out
+
+
+def test_render_shows_screenshots_section_with_image_links():
+    out = render(_result([], screenshots={"https://a.example.com": "/tmp/shots/a.jpeg"}))
+    assert "Screenshots" in out
+    assert "/tmp/shots/a.jpeg" in out
+    assert "<img" in out
+
+
+def test_render_escapes_screenshot_url_alt_text():
+    out = render(_result([], screenshots={"https://a.example.com/\"><script>x</script>": "/tmp/a.jpeg"}))
+    assert "<script>x</script>" not in out
+
+
 def test_write_html_creates_valid_file(tmp_path):
     p = tmp_path / "report.html"
     write_html(_result([HostRecord(host="a.example.com", live={"status_code": 200}, ips=["1.1.1.1"])]), str(p))

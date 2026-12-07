@@ -85,6 +85,19 @@ def build_parser() -> argparse.ArgumentParser:
     stages.add_argument("--ports", metavar="PORTS", default="8443,9443,8080",
                         help="extra ports to probe beyond 80/443 (nmap syntax), empty to disable")
 
+    opt = p.add_argument_group("opt-in only (off by default — more invasive/resource-heavy)")
+    opt.add_argument("--screenshots", action="store_true",
+                     help="screenshot every live host with gowitness (downloads Chromium on first use)")
+    opt.add_argument("--screenshots-out", metavar="DIR",
+                     help="where to save screenshots (default: ./surface-screenshots-<domain>)")
+    opt.add_argument("--full-port-scan", action="store_true",
+                     help="full TCP port scan (naabu) on every resolved host — noisier and more "
+                          "likely to trip an IDS/firewall than anything else this tool does by default")
+    opt.add_argument("--full-port-scan-ports", metavar="SPEC", default="1000",
+                     help="naabu preset (100/1000/full) or an explicit spec like 8000-9000 (default: 1000)")
+    opt.add_argument("--full-port-scan-rate", type=int, metavar="N",
+                     help="packets/second for the port scan (naabu's own rate, separate from --rate-limit)")
+
     wl = p.add_argument_group("bruteforce wordlist")
     wl.add_argument("--wordlist", metavar="PATH", help="custom wordlist, one word per line")
     wl.add_argument("--wordlist-size", choices=["small", "medium", "large"], default="large",
@@ -130,9 +143,24 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _prepare_dependencies() -> None:
+def _prepare_dependencies(args: argparse.Namespace) -> None:
     eprint(f"{C.CY}Preparing dependencies...{C.END}")
     for name, (_spec, binary, strategy, hint) in deps.TOOLS.items():
+        if deps.which(binary):
+            continue
+        eprint(f"{C.CY}  installing {name} ({strategy})...{C.END}")
+        ok, _ = deps.ensure_tool(name)
+        if ok:
+            eprint(f"{C.G}  {name} installed.{C.END}")
+        else:
+            eprint(f"{C.Y}  {name} unavailable — that stage will be skipped. Manual install: "
+                   f"{hint}{C.END}")
+    # OPTIONAL_TOOLS are only installed when their flag is actually used — most runs never
+    # touch gowitness/naabu, so there's no point installing them every time.
+    for flag, name in (("screenshots", "gowitness"), ("full_port_scan", "naabu")):
+        if not getattr(args, flag):
+            continue
+        _spec, binary, strategy, hint = deps.OPTIONAL_TOOLS[name]
         if deps.which(binary):
             continue
         eprint(f"{C.CY}  installing {name} ({strategy})...{C.END}")
@@ -201,6 +229,11 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
         use_takeover=not args.no_takeover,
         use_buckets=not args.no_buckets,
         use_dns_records=not args.no_dns_records,
+        use_screenshots=args.screenshots,
+        screenshots_out_dir=args.screenshots_out,
+        use_full_port_scan=args.full_port_scan,
+        full_port_scan_spec=args.full_port_scan_ports,
+        full_port_scan_rate=args.full_port_scan_rate,
         wordlist_path=args.wordlist,
         wordlist_size=args.wordlist_size,
         extra_ports=args.ports or None,
@@ -246,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
            f"Authorized targets only.{C.END}")
     if not args.no_autoinstall:
-        _prepare_dependencies()
+        _prepare_dependencies(args)
 
     results = []
     for i, target in enumerate(targets):

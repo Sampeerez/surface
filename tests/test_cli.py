@@ -6,6 +6,7 @@ import json
 import pytest
 
 from surface import cli
+from surface.cli import _prepare_dependencies as _real_prepare_dependencies
 from surface.pipeline import DiscoveryResult, HostRecord
 
 
@@ -17,7 +18,7 @@ def _fake_result(target="example.com", hosts=None):
 def _no_autoinstall_by_default(monkeypatch):
     # Every test passes --no-autoinstall explicitly where it matters; this just keeps a stray
     # missing flag from trying to shell out to brew/go during the test suite.
-    monkeypatch.setattr(cli, "_prepare_dependencies", lambda: None)
+    monkeypatch.setattr(cli, "_prepare_dependencies", lambda args: None)
 
 
 def test_build_parser_requires_target_or_targets_file():
@@ -163,3 +164,62 @@ def test_main_html_out_rejected_with_targets_file(tmp_path, capsys):
     with pytest.raises(SystemExit):
         cli.main(["--targets-file", str(p), "--html-out", "out.html", "--no-autoinstall"])
     assert "single target" in capsys.readouterr().err.lower()
+
+
+def test_main_screenshots_and_full_port_scan_off_by_default(monkeypatch):
+    captured = {}
+
+    def fake_discover(target, **k):
+        captured.update(k)
+        return _fake_result(target)
+
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    cli.main(["example.com", "--no-autoinstall"])
+    assert captured["use_screenshots"] is False
+    assert captured["use_full_port_scan"] is False
+
+
+def test_main_screenshots_and_full_port_scan_flags_flow_through(monkeypatch):
+    captured = {}
+
+    def fake_discover(target, **k):
+        captured.update(k)
+        return _fake_result(target)
+
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    cli.main(["example.com", "--screenshots", "--screenshots-out", "/tmp/shots",
+             "--full-port-scan", "--full-port-scan-ports", "full", "--full-port-scan-rate", "500",
+             "--no-autoinstall"])
+    assert captured["use_screenshots"] is True
+    assert captured["screenshots_out_dir"] == "/tmp/shots"
+    assert captured["use_full_port_scan"] is True
+    assert captured["full_port_scan_spec"] == "full"
+    assert captured["full_port_scan_rate"] == 500
+
+
+def test_prepare_dependencies_only_installs_optional_tools_when_flag_set(monkeypatch):
+    install_calls = []
+    # gowitness/naabu report as missing, so the only thing that can prevent an install attempt
+    # is the "was its flag even passed" guard being tested here.
+    monkeypatch.setattr(cli.deps, "which",
+                        lambda b: None if b in ("gowitness", "naabu") else "/usr/bin/x")
+    monkeypatch.setattr(cli.deps, "ensure_tool", lambda name, **k: install_calls.append(name) or (True, ""))
+    monkeypatch.setattr(cli.deps, "has_module", lambda m: True)  # python packages already present
+    parser = cli.build_parser()
+    args = parser.parse_args(["example.com"])  # neither --screenshots nor --full-port-scan
+    _real_prepare_dependencies(args)
+    assert "gowitness" not in install_calls
+    assert "naabu" not in install_calls
+
+
+def test_prepare_dependencies_installs_gowitness_when_screenshots_flag_set(monkeypatch):
+    install_calls = []
+    monkeypatch.setattr(cli.deps, "which",
+                        lambda b: None if b in ("gowitness", "naabu") else "/usr/bin/x")
+    monkeypatch.setattr(cli.deps, "ensure_tool", lambda name, **k: install_calls.append(name) or (True, ""))
+    monkeypatch.setattr(cli.deps, "has_module", lambda m: True)
+    parser = cli.build_parser()
+    args = parser.parse_args(["example.com", "--screenshots"])
+    _real_prepare_dependencies(args)
+    assert "gowitness" in install_calls
+    assert "naabu" not in install_calls

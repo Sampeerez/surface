@@ -479,3 +479,95 @@ def test_discover_omits_net_kwargs_when_not_set(monkeypatch):
     discover("example.com", use_bruteforce=False, use_permutations=False)
 
     assert captured["kwargs"] == {}
+
+
+def test_discover_screenshots_off_by_default(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline.screenshots, "capture", lambda *a, **k: calls.append(1) or {})
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert calls == []
+    assert result.screenshots == {}
+
+
+def test_discover_screenshots_captures_live_urls_when_enabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"a.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"a.example.com":
+                                                     {"url": "https://a.example.com", "status_code": 200,
+                                                      "title": None, "webserver": None, "tech": [],
+                                                      "ips": ["1.2.3.4"], "tls_sans": []}})
+    captured = {}
+
+    def fake_capture(urls, out_dir, **k):
+        captured["urls"] = urls
+        return {"https://a.example.com": f"{out_dir}/a.jpeg"}
+
+    monkeypatch.setattr(pipeline.screenshots, "capture", fake_capture)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      use_screenshots=True, screenshots_out_dir=str(tmp_path))
+
+    assert captured["urls"] == {"https://a.example.com"}
+    assert result.screenshots == {"https://a.example.com": f"{tmp_path}/a.jpeg"}
+
+
+def test_discover_screenshots_tool_unavailable_recorded_in_skipped(monkeypatch):
+    def boom(urls, out_dir, **k):
+        raise ToolUnavailable("gowitness")
+
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"a.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"a.example.com":
+                                                     {"url": "https://a.example.com", "status_code": 200,
+                                                      "title": None, "webserver": None, "tech": [],
+                                                      "ips": ["1.2.3.4"], "tls_sans": []}})
+    monkeypatch.setattr(pipeline.screenshots, "capture", boom)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False, use_screenshots=True)
+    assert "gowitness" in result.skipped_tools
+    # gowitness lives in deps.OPTIONAL_TOOLS, not deps.TOOLS — must still get its real go-install
+    # hint, not the generic (and wrong) "pip install gowitness" fallback.
+    assert result.skipped_tools["gowitness"] == deps.OPTIONAL_TOOLS["gowitness"][3]
+    assert "pip install" not in result.skipped_tools["gowitness"]
+
+
+def test_discover_full_port_scan_off_by_default(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline.portscan, "scan", lambda *a, **k: calls.append(1) or {})
+    discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert calls == []
+
+
+def test_discover_full_port_scan_runs_on_resolved_hosts_when_enabled(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+    captured = {}
+
+    def fake_scan(hosts, **k):
+        captured["hosts"] = hosts
+        captured["kwargs"] = k
+        return {"example.com": [80, 443]}
+
+    monkeypatch.setattr(pipeline.portscan, "scan", fake_scan)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      use_full_port_scan=True, full_port_scan_spec="100")
+    assert captured["hosts"] == {"example.com"}
+    assert captured["kwargs"]["top_ports"] == "100"
+    assert result.open_ports == {"example.com": [80, 443]}
+
+
+def test_discover_full_port_scan_skipped_when_nothing_resolved(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {})
+    calls = []
+    monkeypatch.setattr(pipeline.portscan, "scan", lambda *a, **k: calls.append(1) or {})
+    discover("example.com", use_bruteforce=False, use_permutations=False, use_full_port_scan=True)
+    assert calls == []
+
+
+def test_discover_full_port_scan_tool_unavailable_recorded(monkeypatch):
+    def boom(hosts, **k):
+        raise ToolUnavailable("naabu")
+
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.2.3.4"] for h in hosts})
+    monkeypatch.setattr(pipeline.portscan, "scan", boom)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False, use_full_port_scan=True)
+    assert result.skipped_tools["naabu"] == deps.OPTIONAL_TOOLS["naabu"][3]
