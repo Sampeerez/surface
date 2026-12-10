@@ -43,6 +43,24 @@ def test_render_shows_takeover_findings():
     assert "subdomain takeover" in out.lower()
 
 
+def test_render_shows_origin_candidates():
+    out = render(_result([], origin_candidates=[
+        {"ip": "45.33.32.9", "sources": ["spf-record"], "confidence": "confirmed",
+         "evidence": "same page title as the CDN-fronted site", "status_code": 200, "title": "Home"},
+    ]))
+    assert "45.33.32.9" in out
+    assert "origin" in out.lower()
+    assert "warn" in out
+
+
+def test_render_escapes_malicious_origin_evidence():
+    out = render(_result([], origin_candidates=[
+        {"ip": "45.33.32.9", "sources": [], "confidence": "candidate",
+         "evidence": "<script>alert(1)</script>", "status_code": 403, "title": None},
+    ]))
+    assert "<script>alert(1)</script>" not in out
+
+
 def test_render_shows_public_bucket_as_warn_section():
     out = render(_result([], cloud_buckets=[
         {"provider": "s3", "name": "acme-assets", "url": "https://acme-assets.s3.amazonaws.com",
@@ -56,6 +74,7 @@ def test_render_omits_empty_sections():
     out = render(_result([]))
     assert "takeover" not in out.lower()
     assert "cloud storage buckets" not in out.lower()
+    assert "origin ip" not in out.lower()
 
 
 def test_render_shows_sibling_domains_and_related_infrastructure():

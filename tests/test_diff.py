@@ -27,7 +27,8 @@ def test_compare_detects_new_and_gone_live():
 def test_compare_no_changes_returns_empty_lists():
     snapshot = {"hosts": [_host("a.example.com", live={"status_code": 200})]}
     result = diff.compare(snapshot, snapshot)
-    assert result == {"new_hosts": [], "gone_hosts": [], "new_live": [], "gone_live": [], "new_takeovers": []}
+    assert result == {"new_hosts": [], "gone_hosts": [], "new_live": [], "gone_live": [],
+                      "new_takeovers": [], "new_origin_candidates": []}
 
 
 def test_compare_detects_new_takeover_findings_only():
@@ -40,6 +41,17 @@ def test_compare_detects_new_takeover_findings_only():
     assert result["new_takeovers"] == [new_finding]
 
 
+def test_compare_detects_new_origin_candidates_only():
+    old_cand = {"ip": "1.2.3.4", "sources": [], "confidence": "candidate", "evidence": "e", "status_code": 200,
+               "title": None}
+    new_cand = {"ip": "5.6.7.8", "sources": [], "confidence": "confirmed", "evidence": "e", "status_code": 200,
+               "title": "Home"}
+    old = {"hosts": [], "origin_candidates": [old_cand]}
+    new = {"hosts": [], "origin_candidates": [old_cand, new_cand]}
+    result = diff.compare(old, new)
+    assert result["new_origin_candidates"] == [new_cand]
+
+
 def test_compare_handles_missing_keys_gracefully():
     assert diff.compare({}, {}) == {"new_hosts": [], "gone_hosts": [], "new_live": [], "gone_live": [],
-                                     "new_takeovers": []}
+                                     "new_takeovers": [], "new_origin_candidates": []}

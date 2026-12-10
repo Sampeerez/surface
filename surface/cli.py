@@ -80,6 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     stages.add_argument("--no-buckets", action="store_true", help="skip cloud storage bucket enumeration")
     stages.add_argument("--no-dns-records", action="store_true",
                         help="skip MX/SPF/DMARC mail-posture lookup")
+    stages.add_argument("--no-origin-finder", action="store_true",
+                        help="skip looking for the real origin IP behind a WAF/CDN")
     stages.add_argument("--no-autoinstall", action="store_true",
                         help="don't try to install missing tools via brew/go/pip")
     stages.add_argument("--ports", metavar="PORTS", default="8443,9443,8080",
@@ -229,6 +231,7 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
         use_takeover=not args.no_takeover,
         use_buckets=not args.no_buckets,
         use_dns_records=not args.no_dns_records,
+        use_origin_finder=not args.no_origin_finder,
         use_screenshots=args.screenshots,
         screenshots_out_dir=args.screenshots_out,
         use_full_port_scan=args.full_port_scan,

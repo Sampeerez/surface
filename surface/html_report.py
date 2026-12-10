@@ -129,6 +129,24 @@ def _takeover_section(result: DiscoveryResult) -> str:
     return _section(f"⚠ Possible subdomain takeover ({len(result.takeover_findings)})", table, warn=True)
 
 
+def _origin_section(result: DiscoveryResult) -> str:
+    if not result.origin_candidates:
+        return ""
+    def _row(c: dict) -> str:
+        badge = _badge(c["confidence"], "b-crit" if c["confidence"] == "confirmed" else "b-mut")
+        return (f"<tr><td class='mono'>{_e(c['ip'])}</td><td>{badge}</td>"
+               f"<td>{_e(c['evidence'])}</td><td>{_e(', '.join(c['sources']))}</td></tr>")
+
+    rows = "".join(_row(c) for c in result.origin_candidates)
+    table = (f"<table><thead><tr><th>IP</th><th>Confidence</th><th>Evidence</th><th>Source(s)</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>")
+    confirmed = any(c["confidence"] == "confirmed" for c in result.origin_candidates)
+    label = "Likely real origin IP" if confirmed else "Possible real origin IP"
+    return _section(f"⚠ {label} behind the WAF/CDN ({len(result.origin_candidates)})", table,
+                    hint="OSINT only, not an attack on the WAF — a forgotten DNS record or "
+                        "subdomain answering with the real site, verified directly.", warn=True)
+
+
 def _buckets_section(result: DiscoveryResult) -> str:
     public = [b for b in result.cloud_buckets if b["status"] == "public"]
     private = [b for b in result.cloud_buckets if b["status"] == "private"]
@@ -252,6 +270,7 @@ def render(result: DiscoveryResult) -> str:
         chips += f"<span class='chip'>wildcard <b>{_e(', '.join(result.wildcard_ips))}</b></span>"
 
     sections = [
+        _origin_section(result),
         _takeover_section(result),
         _buckets_section(result),
         _section(f"Live hosts ({live})", _live_hosts_table(result)) if live else "",

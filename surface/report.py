@@ -52,7 +52,8 @@ def apply_filter(result: DiscoveryResult, flt: DisplayFilter) -> DiscoveryResult
                            hosts=hosts, sibling_domains=result.sibling_domains,
                            related_infrastructure=result.related_infrastructure,
                            asn_info=result.asn_info, takeover_findings=result.takeover_findings,
-                           cloud_buckets=result.cloud_buckets, email_security=result.email_security,
+                           cloud_buckets=result.cloud_buckets, origin_candidates=result.origin_candidates,
+                           email_security=result.email_security,
                            screenshots=result.screenshots, open_ports=result.open_ports,
                            wildcard_ips=result.wildcard_ips, skipped_tools=result.skipped_tools)
 
@@ -80,6 +81,16 @@ def print_report(result: DiscoveryResult) -> None:
         for name, hint in sorted(result.skipped_tools.items()):
             print(f"  {C.GR}{name}:{C.END} {hint}")
     print()
+
+    if result.origin_candidates:
+        confirmed = [c for c in result.origin_candidates if c["confidence"] == "confirmed"]
+        label = "Likely real origin IP" if confirmed else "Possible real origin IP"
+        print(f"{C.R}{C.BOLD}⚠ {label} behind the WAF/CDN ({len(result.origin_candidates)}) ⚠{C.END}")
+        for c in result.origin_candidates:
+            srcs = ", ".join(c["sources"])
+            print(f"  {C.R}▸{C.END} {c['ip']}  {C.BOLD}[{c['confidence']}]{C.END} — {c['evidence']} "
+                  f"(via {srcs})")
+        print()
 
     if result.takeover_findings:
         print(f"{C.R}{C.BOLD}⚠ Possible subdomain takeover ({len(result.takeover_findings)}) ⚠{C.END}")
@@ -214,6 +225,10 @@ def print_diff(d: dict) -> None:
         print(f"{C.R}{C.BOLD}⚠ New possible takeover(s) ({len(d['new_takeovers'])}) ⚠{C.END}")
         for f in d["new_takeovers"]:
             print(f"  {C.R}▸{C.END} {f['host']} -> {f['cname']}  [{f['service']}]")
+    if d["new_origin_candidates"]:
+        print(f"{C.R}{C.BOLD}⚠ New possible origin IP(s) ({len(d['new_origin_candidates'])}) ⚠{C.END}")
+        for c in d["new_origin_candidates"]:
+            print(f"  {C.R}▸{C.END} {c['ip']}  [{c['confidence']}]")
     if d["new_hosts"]:
         print(f"{C.G}+ {len(d['new_hosts'])} new host(s):{C.END} {', '.join(d['new_hosts'][:20])}"
               f"{' ...' if len(d['new_hosts']) > 20 else ''}")

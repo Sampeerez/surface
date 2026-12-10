@@ -11,11 +11,14 @@ PROFILES = {
     "quick": {
         "no_zonetransfer": True, "no_bruteforce": True, "no_alterations": True,
         "no_permutations": True, "no_takeover": True, "no_buckets": True,
+        "no_origin_finder": True,
         "wordlist_size": "small",
     },
     "full": {},  # the tool's own built-in defaults are already exhaustive
     "stealth": {
         "no_bruteforce": True, "no_alterations": True, "no_buckets": True,
+        "no_origin_finder": True,  # connecting straight to a candidate IP, bypassing the CDN/WAF
+        # entirely, is exactly the kind of request a WAF/IDS is tuned to notice — skip it for stealth.
         "rate_limit": 5,
     },
 }

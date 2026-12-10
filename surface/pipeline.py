@@ -10,9 +10,10 @@
                                                           new in-scope SAN hosts <──┘
                                                                      │
                      ASN/PTR/reverse-IP per unique IP (gated by shared-infra) ──> related_infrastructure
+                     MX/SPF/DMARC for the apex domain ──────────────────────────> email_security
+                     real-origin-IP finder, only when fronted by a WAF/CDN ────> origin_candidates
                      takeover check (dangling CNAMEs) ──────────────────────────> takeover_findings
                      cloud bucket enumeration (S3/GCS/Azure) ───────────────────> cloud_buckets
-                     MX/SPF/DMARC for the apex domain ──────────────────────────> email_security
                      dnstwist (TLD/typo siblings) -> own resolve+probe ────────> sibling_domains (never merged)
 
     Scope filter (exclude/include) is applied once, at the end, to every host-shaped list.
@@ -34,6 +35,7 @@ from . import (
     deps,
     dns_records,
     hackertarget,
+    origin,
     permutations,
     portscan,
     runners,
@@ -104,6 +106,7 @@ class DiscoveryResult:
     asn_info: list[dict] = field(default_factory=list)
     takeover_findings: list[dict] = field(default_factory=list)
     cloud_buckets: list[dict] = field(default_factory=list)
+    origin_candidates: list[dict] = field(default_factory=list)
     email_security: dict | None = None
     screenshots: dict[str, str] = field(default_factory=dict)  # url -> local image path
     open_ports: dict[str, list[int]] = field(default_factory=dict)  # host -> open TCP ports
@@ -126,6 +129,7 @@ class DiscoveryResult:
             "asn_info": self.asn_info,
             "takeover_findings": self.takeover_findings,
             "cloud_buckets": self.cloud_buckets,
+            "origin_candidates": self.origin_candidates,
             "email_security": self.email_security,
             "screenshots": self.screenshots,
             "open_ports": self.open_ports,
@@ -229,12 +233,13 @@ def discover(
     takeover_dns_timeout: int = 60, takeover_http_timeout: int = 60,
     buckets_timeout: int = 10, buckets_max_workers: int = 30, buckets_max_base_words: int = 30,
     dns_records_timeout: int = 10,
+    origin_history_timeout: int = 10, origin_dns_timeout: int = 30, origin_probe_timeout: int = 10,
     screenshots_timeout: int = 600, screenshots_threads: int = 6, screenshots_page_timeout: int = 30,
     use_wayback: bool = True, use_crtsh: bool = True, use_zonetransfer: bool = True,
     use_hackertarget: bool = True, use_urlscan: bool = True, use_alterations: bool = True,
     use_bruteforce: bool = True, use_permutations: bool = True,
     use_asn: bool = True, use_takeover: bool = True, use_buckets: bool = True,
-    use_dns_records: bool = True,
+    use_dns_records: bool = True, use_origin_finder: bool = True,
     use_screenshots: bool = False, screenshots_out_dir: str | None = None,
     use_full_port_scan: bool = False, full_port_scan_spec: str = "1000",
     full_port_scan_timeout: int = 1800, full_port_scan_rate: int | None = None,
@@ -384,6 +389,36 @@ def discover(
             resolved, by_host, domain, asn_timeout, reverse_ip_timeout, http_timeout, extra_ports,
             skipped, net)
 
+    # --- mail/DNS posture (MX, SPF, DMARC) for the apex domain — computed early: its SPF
+    # record is also one of the origin-finder's candidate sources, right below ---
+    email_security: dict | None = None
+    if use_dns_records:
+        email_security = _try(lambda: dns_records.lookup(domain, dns_records_timeout), skipped, None)
+
+    # --- real origin IP behind a WAF/CDN, only when the target actually looks fronted by one ---
+    origin_candidates: list[dict] = []
+    if use_origin_finder:
+        front_result = live.get(domain) or live.get(f"www.{domain}") or {}
+        front_tech = front_result.get("tech") or []
+        front_ips = set(front_result.get("ips") or [])
+        fronted_by = origin.detect_front(front_tech)
+        if not fronted_by and front_ips:
+            for row in asn_info:
+                if row["ip"] in front_ips and asn.is_shared_infra(row.get("as_name")):
+                    fronted_by = row.get("as_name") or "shared cloud/CDN"
+                    break
+        if fronted_by:
+            progress(f"target looks fronted by {fronted_by} — searching for the real origin IP")
+            asn_by_ip = {row["ip"]: row.get("as_name") for row in asn_info}
+            origin_candidates = _try(
+                lambda: origin.find_origin(
+                    domain, front_tech=front_tech, front_result=front_result, resolved=resolved,
+                    email_security=email_security, asn_by_ip=asn_by_ip,
+                    history_timeout=origin_history_timeout, dns_timeout=origin_dns_timeout,
+                    probe_timeout=origin_probe_timeout, net=net),
+                skipped, [],
+            )
+
     # --- full TCP port scan (naabu), opt-in only — noisier than everything else by default ---
     open_ports: dict[str, list[int]] = {}
     if use_full_port_scan and resolved:
@@ -420,11 +455,6 @@ def discover(
                 f"for cloud storage buckets across S3/GCS/Azure")
         cloud_buckets = buckets.scan(base_words, timeout=buckets_timeout, max_workers=buckets_max_workers,
                                      max_base_words=buckets_max_base_words)
-
-    # --- mail/DNS posture (MX, SPF, DMARC) for the apex domain ---
-    email_security: dict | None = None
-    if use_dns_records:
-        email_security = _try(lambda: dns_records.lookup(domain, dns_records_timeout), skipped, None)
 
     # --- sibling/TLD/typo domains (dnstwist), kept separate ---
     sibling_domains: list[permutations.SiblingDomain] = []
@@ -465,10 +495,12 @@ def discover(
     sibling_domains = [s for s in sibling_domains if not scope.is_excluded(s.domain, s.ips)]
     related_infrastructure = [r for r in related_infrastructure if not scope.is_excluded(r.host, [r.ip])]
     takeover_findings = [f for f in takeover_findings if not scope.is_excluded(f["host"])]
+    origin_candidates = [c for c in origin_candidates if not scope.is_excluded(domain, [c["ip"]])]
 
     return DiscoveryResult(target=target, domain=domain, elapsed=time.monotonic() - start,
                            hosts=hosts, sibling_domains=sibling_domains,
                            related_infrastructure=related_infrastructure, asn_info=asn_info,
                            takeover_findings=takeover_findings, cloud_buckets=cloud_buckets,
+                           origin_candidates=origin_candidates,
                            email_security=email_security, screenshots=shots, open_ports=open_ports,
                            wildcard_ips=sorted(wildcard_ips), skipped_tools=skipped)

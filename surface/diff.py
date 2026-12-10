@@ -25,10 +25,14 @@ def compare(old: dict, new: dict) -> dict:
     old_takeover_hosts = {f["host"] for f in old.get("takeover_findings", [])}
     new_takeovers = [f for f in new.get("takeover_findings", []) if f["host"] not in old_takeover_hosts]
 
+    old_origin_ips = {c["ip"] for c in old.get("origin_candidates", [])}
+    new_origin_candidates = [c for c in new.get("origin_candidates", []) if c["ip"] not in old_origin_ips]
+
     return {
         "new_hosts": new_host_names,
         "gone_hosts": gone_host_names,
         "new_live": new_live_names,
         "gone_live": gone_live_names,
         "new_takeovers": new_takeovers,
+        "new_origin_candidates": new_origin_candidates,
     }

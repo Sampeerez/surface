@@ -372,6 +372,85 @@ def test_discover_asn_stage_skips_reverse_ip_for_shared_infra(monkeypatch):
     assert result.asn_info[0]["as_name"] == "CLOUDFLARENET"
 
 
+def test_discover_origin_finder_runs_when_fronted_by_cdn_tech(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.1.1.1"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"example.com": {"status_code": 200, "title": "Home",
+                                                                     "tech": ["Cloudflare"], "ips": ["1.1.1.1"],
+                                                                     "tls_sans": []}})
+    calls = []
+
+    def fake_find_origin(domain, **kw):
+        calls.append((domain, kw))
+        return [{"ip": "9.9.9.9", "sources": ["spf-record"], "confidence": "confirmed",
+                "evidence": "e", "status_code": 200, "title": "Home"}]
+
+    monkeypatch.setattr(pipeline.origin, "find_origin", fake_find_origin)
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert len(calls) == 1
+    assert calls[0][0] == "example.com"
+    assert result.origin_candidates == [{"ip": "9.9.9.9", "sources": ["spf-record"], "confidence": "confirmed",
+                                         "evidence": "e", "status_code": 200, "title": "Home"}]
+
+
+def test_discover_origin_finder_skipped_when_not_fronted(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.1.1.1"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"example.com": {"status_code": 200, "title": "Home",
+                                                                     "tech": ["nginx"], "ips": ["1.1.1.1"],
+                                                                     "tls_sans": []}})
+    monkeypatch.setattr(pipeline.asn, "asn_for_ip",
+                        lambda ip, timeout: {"asn": "64500", "as_name": "ACME-CORP", "country": "US"})
+
+    def boom(domain, **kw):
+        raise AssertionError("find_origin should not run when nothing looks fronted")
+
+    monkeypatch.setattr(pipeline.origin, "find_origin", boom)
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    assert result.origin_candidates == []
+
+
+def test_discover_origin_finder_disabled_via_flag(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.1.1.1"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"example.com": {"status_code": 200, "title": "Home",
+                                                                     "tech": ["Cloudflare"], "ips": ["1.1.1.1"],
+                                                                     "tls_sans": []}})
+
+    def boom(domain, **kw):
+        raise AssertionError("find_origin should not run when use_origin_finder=False")
+
+    monkeypatch.setattr(pipeline.origin, "find_origin", boom)
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False, use_origin_finder=False)
+
+    assert result.origin_candidates == []
+
+
+def test_discover_origin_candidates_are_scope_filtered(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout: {h: ["1.1.1.1"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"example.com": {"status_code": 200, "title": "Home",
+                                                                     "tech": ["Cloudflare"], "ips": ["1.1.1.1"],
+                                                                     "tls_sans": []}})
+    monkeypatch.setattr(pipeline.origin, "find_origin",
+                        lambda domain, **kw: [{"ip": "9.9.9.9", "sources": [], "confidence": "candidate",
+                                               "evidence": "e", "status_code": 200, "title": None}])
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      scope=ScopeFilter(exclude=["9.9.9.0/24"]))
+
+    assert result.origin_candidates == []
+
+
 def test_discover_takeover_findings_are_scope_filtered(monkeypatch):
     monkeypatch.setattr(pipeline.takeover, "check",
                         lambda hosts, **k: [{"host": "old.example.com", "cname": "x.fly.dev",
