@@ -71,18 +71,32 @@ Hosts: 42 found · 31 resolved · 9 live
 
 ## Install
 
+Starting from scratch (no local clone yet)? Install straight from GitHub:
+
 ```bash
+pipx install "git+https://github.com/Sampeerez/surface"
+```
+
+No `pipx`? `pip install pipx` (or `brew install pipx`), then rerun the line above.
+
+If you already have (or plan to keep) a local clone of this repo — e.g. because you're going to
+edit it — install from that instead:
+
+```bash
+git clone https://github.com/Sampeerez/surface && cd surface
 pipx install --editable .
 ```
 
-This puts `surface` on your `PATH` (via `~/.local/bin`, which `pipx` manages) without ever
-needing to activate a virtualenv — and because it's editable, `git pull`ing this repo later is
-the entire update, no reinstall step required. (`pip install -e .` also works if you'd rather
-manage your own virtualenv.)
+Either way, this puts `surface` on your `PATH` (via `~/.local/bin`, which `pipx` manages) without
+ever needing to activate a virtualenv. The difference is how you get new versions later:
 
-To update later: `git pull` inside this repo. `surface` also checks once a day, when run from a
-real terminal, whether `origin` has new commits and offers to pull them for you (`--no-prompt` to
-disable).
+- **Editable (local clone)**: `git pull` inside the repo is the entire update — no reinstall step,
+  code changes are live immediately. `surface` also checks once a day, when run from a real
+  terminal, whether `origin` has new commits and offers to pull them for you (`--no-prompt` to
+  disable).
+- **GitHub-URL install**: this is a frozen snapshot. `pipx upgrade surface` won't fetch new commits
+  (it'll say "unchanged", since there's no version bump to detect) — force a fresh snapshot
+  instead: `pipx install --force "git+https://github.com/Sampeerez/surface"`.
 
 The external binaries (`assetfinder`, `subfinder`, `dnsx`, `httpx`) and the optional Python
 packages (`dnspython` for zone transfer, `dnstwist` for sibling-domain fuzzing, `PyYAML` for
