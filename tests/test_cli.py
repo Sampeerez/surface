@@ -405,3 +405,75 @@ def test_interactive_power_prompt_default_enter_keeps_standard(monkeypatch):
     args = _power_args()
     cli._interactive_power_prompt(args, ["example.com"])
     assert args.screenshots is False and args.full_port_scan is False and args.scan_secrets is False
+
+
+def test_find_repo_root_locates_git_dir(tmp_path):
+    (tmp_path / ".git").mkdir()
+    nested = tmp_path / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    assert cli._find_repo_root(str(nested / "cli.py")) == str(tmp_path)
+
+
+def test_find_repo_root_returns_none_without_a_git_dir(tmp_path):
+    nested = tmp_path / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    assert cli._find_repo_root(str(nested / "cli.py")) is None
+
+
+def test_check_for_updates_skipped_with_no_prompt(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: pytest.fail("should not look"))
+    cli._check_for_updates(no_prompt=True)
+
+
+def test_check_for_updates_skipped_when_not_a_tty(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: pytest.fail("should not look"))
+    cli._check_for_updates(no_prompt=False)
+
+
+def test_check_for_updates_skipped_without_a_git_root(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: None)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("should not run git"))
+    cli._check_for_updates(no_prompt=False)
+
+
+def test_check_for_updates_offers_pull_when_commits_differ(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: str(tmp_path))
+
+    pulled = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[3] == "ls-remote":
+            return type("R", (), {"stdout": "deadbeef\tHEAD\n"})()
+        if cmd[3] == "rev-parse":
+            return type("R", (), {"stdout": "cafef00d\n"})()
+        pulled.append(cmd)
+        return type("R", (), {"stdout": ""})()
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr("builtins.input", lambda *a: "y")
+    cli._check_for_updates(no_prompt=False)
+    assert pulled and pulled[0][-2:] == ["pull", "--ff-only"]
+
+
+def test_check_for_updates_skips_pull_when_commits_match(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: str(tmp_path))
+
+    def fake_run(cmd, **kwargs):
+        if cmd[3] == "ls-remote":
+            return type("R", (), {"stdout": "cafef00d\tHEAD\n"})()
+        return type("R", (), {"stdout": "cafef00d\n"})()
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("should not prompt"))
+    cli._check_for_updates(no_prompt=False)

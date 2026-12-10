@@ -72,8 +72,17 @@ Hosts: 42 found · 31 resolved · 9 live
 ## Install
 
 ```bash
-pip install -e .
+pipx install --editable .
 ```
+
+This puts `surface` on your `PATH` (via `~/.local/bin`, which `pipx` manages) without ever
+needing to activate a virtualenv — and because it's editable, `git pull`ing this repo later is
+the entire update, no reinstall step required. (`pip install -e .` also works if you'd rather
+manage your own virtualenv.)
+
+To update later: `git pull` inside this repo. `surface` also checks once a day, when run from a
+real terminal, whether `origin` has new commits and offers to pull them for you (`--no-prompt` to
+disable).
 
 The external binaries (`assetfinder`, `subfinder`, `dnsx`, `httpx`) and the optional Python
 packages (`dnspython` for zone transfer, `dnstwist` for sibling-domain fuzzing, `PyYAML` for
