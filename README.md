@@ -214,6 +214,22 @@ when the ASN isn't a known shared cloud/CDN* (a reverse-IP sweep on a shared IP 
 reproduced live against 8.8.8.8, which returned thousands of unrelated domains) — its announced
 **netblocks** (RIPEstat) and any other hostnames sharing that IP (**reverse-IP**, HackerTarget).
 
+### WAF/CDN detection and automatic backoff
+Every live-host probe asks httpx to flag CDN/WAF infrastructure by IP range (`cdncheck` — catches
+providers even when nothing in the page content gives it away), shown as a `[WAF: name]` badge in
+the report. Everything else stays at full power by default: the point of maximum coverage is to
+*get* everything, not to pre-emptively skip hosts that merely look protected. Backing off only
+happens in reaction to real evidence of being blocked — a bare `429`, or a `403`/`406`/`503` paired
+with a known challenge-page title (Cloudflare's "Attention Required", Akamai/Incapsula block
+pages, generic rate-limit pages, ...). Blocked hosts get one automatic retry at a forced-slow rate
+(2 req/s); whatever's still blocked afterward is flagged `[still blocked]` with a hint to go even
+slower or test from an allow-listed source, rather than silently failing or giving up. A full TCP
+port sweep (`--full-port-scan`) also runs at full width on CDN/WAF hosts by default — a stateful
+firewall just silently drops probes it doesn't like rather than giving a retriable signal, so
+there's nothing to adaptively back off from there; `--full-port-scan-exclude-cdn` opts into
+naabu's own `-exclude-cdn` (80/443 only on flagged hosts) when you already know the full sweep is
+wasted effort on a given host.
+
 ### Real origin IP behind a WAF/CDN
 When a target's front-facing host is detected as fronted by a WAF/CDN (Cloudflare, Akamai, Sucuri,
 Imperva/Incapsula, Amazon CloudFront, Fastly, ...), surface looks for the forgotten direct path to

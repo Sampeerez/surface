@@ -96,3 +96,30 @@ def test_scan_skips_malformed_lines(monkeypatch):
     out = 'not json\n{"host":"a.example.com","port":80}\n'
     monkeypatch.setattr(portscan.subprocess, "run", lambda *a, **k: _Result(out))
     assert portscan.scan({"a.example.com"}) == {"a.example.com": [80]}
+
+
+def test_scan_sweeps_cdn_hosts_fully_by_default(monkeypatch):
+    """Max coverage first: naabu's -exclude-cdn is opt-in, not the default."""
+    monkeypatch.setattr(portscan.deps, "which", lambda b: "/usr/bin/naabu")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(portscan.subprocess, "run", fake_run)
+    portscan.scan({"a.example.com"})
+    assert "-exclude-cdn" not in captured["cmd"]
+
+
+def test_scan_exclude_cdn_opt_in(monkeypatch):
+    monkeypatch.setattr(portscan.deps, "which", lambda b: "/usr/bin/naabu")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(portscan.subprocess, "run", fake_run)
+    portscan.scan({"a.example.com"}, exclude_cdn=True)
+    assert "-exclude-cdn" in captured["cmd"]

@@ -34,6 +34,15 @@ def test_render_escapes_malicious_url():
     assert "<script>x</script>" not in out
 
 
+def test_render_shows_waf_badge_and_still_blocked():
+    host = HostRecord(host="protected.example.com", ips=["1.1.1.1"],
+                      live={"status_code": 429, "title": "Home", "tech": [],
+                            "cdn_name": "cloudflare", "waf": True, "waf_blocked": True})
+    out = render(_result([host]))
+    assert "cloudflare" in out
+    assert "still blocked" in out
+
+
 def test_render_shows_takeover_findings():
     out = render(_result([], takeover_findings=[
         {"host": "old.example.com", "cname": "x.fly.dev", "service": "Fly.io",

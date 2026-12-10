@@ -105,6 +105,22 @@ def test_print_report_runs_with_siblings_and_wildcard(capsys):
     assert "dnstwist" in out
 
 
+def test_print_report_shows_waf_badge_and_still_blocked_banner(capsys):
+    hosts = [
+        HostRecord(host="protected.example.com",
+                  live={"status_code": 429, "title": "Home", "tech": [],
+                        "cdn_name": "cloudflare", "waf": True, "waf_blocked": True},
+                  ips=["1.1.1.1"]),
+    ]
+    result = _result(hosts)
+    print_report(result)
+    out = capsys.readouterr().out
+    assert "[WAF: cloudflare]" in out
+    assert "[still blocked]" in out
+    assert "still look WAF/rate-limit-blocked" in out
+    assert "protected.example.com" in out
+
+
 def test_print_report_shows_takeover_findings_prominently(capsys):
     result = _result([], takeover_findings=[
         {"host": "old.example.com", "cname": "dead.fly.dev", "service": "Fly.io",

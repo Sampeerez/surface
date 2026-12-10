@@ -80,6 +80,12 @@ def print_report(result: DiscoveryResult) -> None:
         print(f"{C.Y}Skipped (not installed): {names}{C.END}")
         for name, hint in sorted(result.skipped_tools.items()):
             print(f"  {C.GR}{name}:{C.END} {hint}")
+    still_blocked = [h for h in result.hosts if (h.live or {}).get("waf_blocked")]
+    if still_blocked:
+        names = ", ".join(h.host for h in still_blocked)
+        print(f"{C.Y}{len(still_blocked)} host(s) still look WAF/rate-limit-blocked after an "
+              f"automatic slow retry: {names} — try an even lower --rate-limit, or test from an "
+              f"allow-listed source.{C.END}")
     print()
 
     if result.origin_candidates:
@@ -121,7 +127,10 @@ def print_report(result: DiscoveryResult) -> None:
             tech = f" [{', '.join(info.get('tech') or [])}]" if info.get("tech") else ""
             ips = f" ({', '.join(h.ips)})" if h.ips else ""
             wc = f" {C.Y}[wildcard]{C.END}" if h.wildcard_match else ""
-            print(f"  {C.G}▸{C.END} {info.get('url') or h.host} {scolor}{status}{C.END}{ips}{title}{tech}{wc}")
+            waf = f" {C.M}[WAF: {info['cdn_name']}]{C.END}" if info.get("waf") and info.get("cdn_name") else ""
+            blocked = f" {C.R}[still blocked]{C.END}" if info.get("waf_blocked") else ""
+            print(f"  {C.G}▸{C.END} {info.get('url') or h.host} {scolor}{status}{C.END}{ips}"
+                  f"{title}{tech}{waf}{blocked}{wc}")
         print()
 
     resolved_not_live = [h for h in result.hosts if h.resolved and not h.is_live]

@@ -137,7 +137,8 @@ def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
         return {}
     binary = _binary_path("httpx")
     stdin = "\n".join(sorted(hosts))
-    cmd = [binary, "-silent", "-json", "-title", "-status-code", "-tech-detect", "-follow-redirects"]
+    cmd = [binary, "-silent", "-json", "-title", "-status-code", "-tech-detect", "-follow-redirects",
+          "-cdn"]
     if tls_grab:
         cmd.append("-tls-grab")
     if extra_ports:
@@ -171,5 +172,10 @@ def run_httpx(hosts: set[str] | list[str], timeout: int = 240, *,
             "ips": row.get("a") or [],
             "tls_sans": tls.get("subject_an") or [],
             "body_preview": row.get("body_preview"),
+            # httpx's own cdncheck-backed detection (IP-range based, so it catches CDN/WAF
+            # edges tech-detect's string matching on page content can miss) — surfaced so the
+            # report can warn "this host is WAF/CDN-fronted" before anything noisier runs.
+            "cdn_name": row.get("cdn_name"),
+            "waf": row.get("cdn_type") == "waf",
         }
     return live

@@ -42,8 +42,12 @@ DIRECT_SUBDOMAIN_GUESSES = [
 ]
 
 
-def detect_front(tech: list[str] | None) -> str | None:
-    """The CDN/WAF provider httpx's tech-detect flagged on the fronted response, if any."""
+def detect_front(tech: list[str] | None, cdn_name: str | None = None) -> str | None:
+    """The CDN/WAF provider fronting this host, if any. Prefers httpx's own cdncheck-backed
+    detection (IP-range based — catches providers tech-detect's string matching on page content
+    can miss) and falls back to matching known CDN/WAF names against the detected tech stack."""
+    if cdn_name:
+        return _FRONT_TECH.get(cdn_name.lower(), cdn_name.title())
     for t in tech or []:
         low = t.lower()
         for key, label in _FRONT_TECH.items():

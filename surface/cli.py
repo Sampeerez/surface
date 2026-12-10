@@ -120,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="naabu preset (100/1000/full) or an explicit spec like 8000-9000 (default: 1000)")
     opt.add_argument("--full-port-scan-rate", type=int, metavar="N",
                      help="packets/second for the port scan (naabu's own rate, separate from --rate-limit)")
+    opt.add_argument("--full-port-scan-exclude-cdn", action="store_true",
+                     help="only check 80/443 on hosts naabu identifies as CDN/WAF "
+                          "infrastructure instead of sweeping every port on them — the full "
+                          "sweep runs everywhere by default (max coverage first)")
 
     wl = p.add_argument_group("bruteforce wordlist")
     wl.add_argument("--wordlist", metavar="PATH", help="custom wordlist, one word per line")
@@ -272,6 +276,7 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
         use_full_port_scan=args.full_port_scan,
         full_port_scan_spec=args.full_port_scan_ports,
         full_port_scan_rate=args.full_port_scan_rate,
+        full_port_scan_exclude_cdn=args.full_port_scan_exclude_cdn,
         wordlist_path=args.wordlist,
         wordlist_size=args.wordlist_size,
         extra_ports=args.ports or None,

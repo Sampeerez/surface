@@ -131,7 +131,7 @@ def test_run_httpx_parses_json_lines_and_prefers_input_field(monkeypatch):
                                        "title": "Home", "webserver": "nginx", "tech": ["nginx", "PHP"],
                                        "ips": ["1.2.3.4"],
                                        "tls_sans": ["a.example.com", "www.a.example.com"],
-                                       "body_preview": None}}
+                                       "body_preview": None, "cdn_name": None, "waf": False}}
 
 
 def test_run_httpx_body_preview_flag_and_field(monkeypatch):
@@ -173,6 +173,37 @@ def test_run_httpx_defaults_to_tls_grab(monkeypatch):
     runners.run_httpx({"a.example.com"})
     assert "-tls-grab" in captured["cmd"]
     assert "-ports" not in captured["cmd"]
+
+
+def test_run_httpx_always_requests_cdn_detection(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _Result("")
+
+    monkeypatch.setattr(runners.subprocess, "run", fake_run)
+    runners.run_httpx({"a.example.com"})
+    assert "-cdn" in captured["cmd"]
+
+
+def test_run_httpx_captures_cdn_name_and_waf_flag(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    out = '{"input":"a.example.com","cdn_name":"cloudflare","cdn_type":"waf"}\n'
+    monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: _Result(out))
+    live = runners.run_httpx({"a.example.com"})
+    assert live["a.example.com"]["cdn_name"] == "cloudflare"
+    assert live["a.example.com"]["waf"] is True
+
+
+def test_run_httpx_non_waf_cdn_sets_waf_false(monkeypatch):
+    monkeypatch.setattr(runners.deps, "which", lambda b: "/usr/bin/httpx")
+    out = '{"input":"a.example.com","cdn_name":"fastly","cdn_type":"cdn"}\n'
+    monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: _Result(out))
+    live = runners.run_httpx({"a.example.com"})
+    assert live["a.example.com"]["cdn_name"] == "fastly"
+    assert live["a.example.com"]["waf"] is False
 
 
 def test_run_httpx_extra_ports_passed_through(monkeypatch):

@@ -22,6 +22,14 @@ def test_detect_front_none_for_empty():
     assert origin.detect_front([]) is None
 
 
+def test_detect_front_prefers_httpx_native_cdn_name_over_tech():
+    assert origin.detect_front(["nginx", "PHP"], cdn_name="cloudflare") == "Cloudflare"
+
+
+def test_detect_front_titles_unknown_cdn_name():
+    assert origin.detect_front([], cdn_name="some-new-cdn") == "Some-New-Cdn"
+
+
 def test_spf_ips_extracts_ip4_and_ip6():
     spf = "v=spf1 ip4:45.33.32.5 include:_spf.google.com ip6:2001:db8::1 ~all"
     assert origin.spf_ips(spf) == {"45.33.32.5", "2001:db8::1"}

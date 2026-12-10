@@ -46,6 +46,7 @@ from . import (
     screenshots,
     takeover,
     urlscan,
+    waf_detect,
     wayback,
     wildcard,
     zonetransfer,
@@ -250,6 +251,7 @@ def discover(
     use_screenshots: bool = False, screenshots_out_dir: str | None = None,
     use_full_port_scan: bool = False, full_port_scan_spec: str = "1000",
     full_port_scan_timeout: int = 1800, full_port_scan_rate: int | None = None,
+    full_port_scan_exclude_cdn: bool = False,
     wordlist_path: str | None = None, wordlist_size: str = "large",
     tld_file: str | None = permutations.DEFAULT_TLD_FILE,
     extra_ports: str | None = "8443,9443,8080",
@@ -377,6 +379,29 @@ def discover(
     live = _try(lambda: runners.run_httpx(set(resolved) or set(by_host), http_timeout,
                                           extra_ports=extra_ports, **net), skipped, {})
 
+    # --- full power first; back off only in reaction to a real WAF/rate-limit signal, never
+    # pre-emptively. A clean target never pays a coverage cost for protection it doesn't have. ---
+    blocked = {h for h, info in live.items() if waf_detect.looks_blocked(info)}
+    if blocked:
+        progress(f"{len(blocked)} host(s) look WAF/rate-limit-blocked — retrying slower")
+        retry_net = {**net, "rate_limit": min(net.get("rate_limit", 2), 2)}
+        retried = _try(lambda: runners.run_httpx(blocked, http_timeout, extra_ports=extra_ports,
+                                                 body_preview=300, **retry_net), skipped, {})
+        recovered = 0
+        for h in blocked:
+            info = retried.get(h)
+            if info and not waf_detect.looks_blocked(info):
+                live[h] = info
+                recovered += 1
+            elif h in live:
+                live[h]["waf_blocked"] = True
+        if recovered:
+            progress(f"{recovered}/{len(blocked)} recovered after slowing down")
+        if recovered < len(blocked):
+            progress(f"{len(blocked) - recovered} host(s) still blocked after slowing down — "
+                     f"see the report (try an even lower --rate-limit, or test from an "
+                     f"allow-listed source)")
+
     # --- one bounded extra round for new in-scope hostnames found via TLS SANs ---
     san_hosts: set[str] = set()
     for info in live.values():
@@ -433,7 +458,7 @@ def discover(
         front_result = live.get(domain) or live.get(f"www.{domain}") or {}
         front_tech = front_result.get("tech") or []
         front_ips = set(front_result.get("ips") or [])
-        fronted_by = origin.detect_front(front_tech)
+        fronted_by = origin.detect_front(front_tech, cdn_name=front_result.get("cdn_name"))
         if not fronted_by and front_ips:
             for row in asn_info:
                 if row["ip"] in front_ips and asn.is_shared_infra(row.get("as_name")):
@@ -458,7 +483,8 @@ def discover(
         open_ports = _try(
             lambda: portscan.scan(set(resolved), top_ports=full_port_scan_spec,
                                   timeout=full_port_scan_timeout, rate=full_port_scan_rate,
-                                  proxy=proxy, resolvers=resolvers),
+                                  proxy=proxy, resolvers=resolvers,
+                                  exclude_cdn=full_port_scan_exclude_cdn),
             skipped, {},
         )
 

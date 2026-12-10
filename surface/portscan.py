@@ -13,11 +13,18 @@ from .runners import ToolUnavailable
 
 def scan(hosts: set[str] | list[str], *, top_ports: str = "1000", timeout: int = 600,
         rate: int | None = None, proxy: str | None = None,
-        resolvers: str | None = None) -> dict[str, list[int]]:
+        resolvers: str | None = None, exclude_cdn: bool = False) -> dict[str, list[int]]:
     """host -> sorted list of open TCP ports.
 
     top_ports: "100"/"1000"/"full" (naabu's own presets), or an explicit port spec like
     "80,443,8000-9000".
+
+    exclude_cdn (off by default — full power first): naabu's own -exclude-cdn, which limits the
+    scan to 80/443 for any host it identifies as CDN/WAF infrastructure. A stateful
+    firewall/WAF in front of a host usually just silently drops probes on ports it doesn't like
+    rather than returning a clean signal, so there's no reliable mid-scan "back off" to react to
+    here the way there is for an HTTP response — pass True only if you already know a host is
+    CDN-fronted and want to skip wasting time sweeping ports that will never answer anyway.
     """
     if not hosts:
         return {}
@@ -30,6 +37,8 @@ def scan(hosts: set[str] | list[str], *, top_ports: str = "1000", timeout: int =
         cmd += ["-top-ports", top_ports]
     else:
         cmd += ["-p", top_ports]  # explicit spec, e.g. "80,443,8000-9000"
+    if exclude_cdn:
+        cmd.append("-exclude-cdn")
     if rate:
         cmd += ["-rate", str(rate)]
     if proxy:

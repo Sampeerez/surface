@@ -736,3 +736,47 @@ def test_discover_github_source_runs_with_token(monkeypatch):
                       use_github=True, github_token="abc")
     by_host = {h.host: h for h in result.hosts}
     assert by_host["gh.example.com"].sources == ["github"]
+
+
+def test_discover_retries_waf_blocked_hosts_slower_and_recovers(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+    calls = []
+
+    def fake_httpx(hosts, timeout, **k):
+        calls.append((set(hosts), k.get("rate_limit")))
+        if len(calls) == 1:
+            return {h: {"status_code": 429, "title": "Home"} for h in hosts}
+        return {h: {"status_code": 200, "title": "Home"} for h in hosts}
+
+    monkeypatch.setattr(pipeline.runners, "run_httpx", fake_httpx)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert len(calls) == 2
+    assert calls[1][1] == 2  # retried at a forced-slow rate regardless of any --rate-limit
+    live_host = next(h for h in result.hosts if h.is_live)
+    assert live_host.live["status_code"] == 200
+    assert not live_host.live.get("waf_blocked")
+
+
+def test_discover_waf_still_blocked_after_retry_is_flagged(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+
+    def fake_httpx(hosts, timeout, **k):
+        return {h: {"status_code": 429, "title": "Home"} for h in hosts}
+
+    monkeypatch.setattr(pipeline.runners, "run_httpx", fake_httpx)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    live_host = next(h for h in result.hosts if h.is_live)
+    assert live_host.live.get("waf_blocked") is True
+
+
+def test_discover_no_retry_when_nothing_looks_blocked(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+    calls = []
+
+    def fake_httpx(hosts, timeout, **k):
+        calls.append(1)
+        return {h: {"status_code": 200, "title": "Home"} for h in hosts}
+
+    monkeypatch.setattr(pipeline.runners, "run_httpx", fake_httpx)
+    discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert calls == [1]

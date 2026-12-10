@@ -91,14 +91,18 @@ def _live_hosts_table(result: DiscoveryResult) -> str:
         wc = _badge("wildcard", "b-mut") if h.wildcard_match else ""
         url = info.get("url") or h.host
         tech = ", ".join(info.get("tech") or [])
+        waf = _badge(info["cdn_name"], "b-mut") if info.get("waf") and info.get("cdn_name") else ""
+        if info.get("waf_blocked"):
+            waf += " " + _badge("still blocked", "b-crit")
         rows.append(
             f"<tr><td><a href='{_e(url)}' target='_blank' rel='noopener'>{_e(url)}</a> {wc}</td>"
             f"<td>{badge}</td><td>{_e(info.get('title') or '')}</td>"
-            f"<td class='tech'>{_e(tech)}</td><td class='mono'>{_e(', '.join(h.ips))}</td></tr>"
+            f"<td class='tech'>{_e(tech)}</td><td>{waf}</td>"
+            f"<td class='mono'>{_e(', '.join(h.ips))}</td></tr>"
         )
     if not rows:
         return ""
-    return (f"<table><thead><tr><th>URL</th><th>Status</th><th>Title</th><th>Tech</th>"
+    return (f"<table><thead><tr><th>URL</th><th>Status</th><th>Title</th><th>Tech</th><th>WAF</th>"
            f"<th>IP(s)</th></tr></thead><tbody>{''.join(rows)}</tbody></table>")
 
 
