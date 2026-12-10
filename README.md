@@ -285,6 +285,10 @@ findings; cloud buckets; mail posture; sibling/TLD/typo domains; screenshots; op
 which optional tools were skipped. `--html-out` renders the same data as a single self-contained
 dark-themed page.
 
+Feed the JSON straight into [exhume](https://github.com/Sampeerez/exhume)
+(`exhume report.json`) to fetch every live host found here and scan it for exposed secrets —
+leaked `.env`/config files, JS bundles, source maps, backups.
+
 <details>
 <summary><b>Development</b></summary>
 
