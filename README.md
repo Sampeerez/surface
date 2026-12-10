@@ -303,6 +303,13 @@ Screenshotting every live host downloads a Chromium binary on first use. A full 
 noisier and far more likely to trip an IDS/firewall than anything else this tool does — both need
 to be asked for explicitly, every time.
 
+**Running from a real terminal without any of `--screenshots`/`--full-port-scan`/`--scan-secrets`
+given?** surface asks once, interactively, whether to turn all three on together ("Maximum mode")
+or stay with the standard pass — instead of making you remember and type three flags. Scripts, CI,
+and anything piped (no terminal attached) skip the question automatically and just get the
+standard pass, same as always. Pass any of those three flags yourself, or `--no-prompt`, to skip
+the question outright.
+
 ## Output
 
 ```

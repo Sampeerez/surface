@@ -347,3 +347,61 @@ def test_main_watch_seeds_first_cycle_from_diff_baseline(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.time, "sleep", fake_sleep)
     rc = cli.main(["example.com", "--watch", "1", "--diff", str(baseline), "--no-autoinstall"])
     assert rc == 0
+
+
+def _power_args(**overrides):
+    import argparse
+    base = dict(targets_file=None, no_prompt=False,
+                screenshots=False, full_port_scan=False, scan_secrets=False)
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+def test_interactive_power_prompt_skipped_when_not_a_tty(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    args = _power_args()
+    cli._interactive_power_prompt(args, ["example.com"])
+    assert args.screenshots is False and args.full_port_scan is False and args.scan_secrets is False
+
+
+def test_interactive_power_prompt_skipped_with_targets_file(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("should not prompt"))
+    args = _power_args(targets_file="targets.txt")
+    cli._interactive_power_prompt(args, ["--targets-file", "targets.txt"])
+
+
+def test_interactive_power_prompt_skipped_with_no_prompt_flag(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("should not prompt"))
+    args = _power_args(no_prompt=True)
+    cli._interactive_power_prompt(args, ["example.com", "--no-prompt"])
+
+
+def test_interactive_power_prompt_skipped_when_opt_in_flag_already_given(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("should not prompt"))
+    args = _power_args(screenshots=True)
+    cli._interactive_power_prompt(args, ["example.com", "--screenshots"])
+
+
+def test_interactive_power_prompt_choice_2_enables_max_flags(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: "2")
+    args = _power_args()
+    cli._interactive_power_prompt(args, ["example.com"])
+    assert args.screenshots is True and args.full_port_scan is True and args.scan_secrets is True
+
+
+def test_interactive_power_prompt_default_enter_keeps_standard(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    args = _power_args()
+    cli._interactive_power_prompt(args, ["example.com"])
+    assert args.screenshots is False and args.full_port_scan is False and args.scan_secrets is False

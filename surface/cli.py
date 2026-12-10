@@ -166,6 +166,10 @@ def build_parser() -> argparse.ArgumentParser:
     to.add_argument("--buckets-timeout", type=int, default=10, metavar="SEC")
 
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
+    p.add_argument("--no-prompt", action="store_true",
+                    help="don't interactively ask how thorough to be — just use the flags given "
+                         "(default behavior is used automatically anyway when not run from a "
+                         "terminal, e.g. in scripts/CI)")
     return p
 
 
@@ -280,6 +284,38 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
     return apply_filter(result, _build_display_filter(args))
 
 
+def _interactive_power_prompt(args: argparse.Namespace, raw_argv: list[str]) -> None:
+    """When run from a real terminal with none of the opt-in/heavier flags given explicitly,
+    ask once how thorough to be instead of silently picking a side. Skipped for --targets-file
+    (batch runs shouldn't block on input) and for any non-interactive invocation (scripts/CI get
+    today's plain defaults, same as always)."""
+    opt_in_flags = ("--screenshots", "--full-port-scan", "--scan-secrets")
+    if args.targets_file or args.no_prompt or any(f in raw_argv for f in opt_in_flags):
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+
+    eprint(f"\n{C.CY}{C.BOLD}How thorough should this run be?{C.END}")
+    eprint(f"  {C.BOLD}[1]{C.END} Standard (default) — passive+active discovery, bruteforce, "
+           f"permutations, takeover/bucket checks. No screenshots, no full port scan, no "
+           f"secrets scan.")
+    eprint(f"  {C.BOLD}[2]{C.END} Maximum — also takes a screenshot of every live host, runs a "
+           f"full TCP port scan (noisier, more likely to trip an IDS/firewall than anything "
+           f"else this tool does), and scans every live host for exposed secrets via a locally-"
+           f"installed `exhume`.")
+    try:
+        choice = input(f"{C.BOLD}[1/2, Enter=1] > {C.END}").strip()
+    except (EOFError, KeyboardInterrupt):
+        choice = ""
+    if choice == "2":
+        args.screenshots = True
+        args.full_port_scan = True
+        args.scan_secrets = True
+        eprint(f"{C.GR}Maximum mode.{C.END}\n")
+    else:
+        eprint(f"{C.GR}Standard mode.{C.END}\n")
+
+
 def _load_targets(args: argparse.Namespace) -> list[str]:
     if args.targets_file:
         with open(args.targets_file, encoding="utf-8") as f:
@@ -313,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--scan-secrets only supports a single target, not --targets-file")
     if args.watch and len(targets) > 1:
         parser.error("--watch only supports a single target, not --targets-file")
+
+    _interactive_power_prompt(args, sys.argv[1:] if argv is None else argv)
 
     eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
            f"Authorized targets only.{C.END}")
