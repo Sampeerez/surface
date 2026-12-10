@@ -477,3 +477,22 @@ def test_check_for_updates_skips_pull_when_commits_match(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("should not prompt"))
     cli._check_for_updates(no_prompt=False)
+
+
+def test_main_update_pulls_and_exits_without_scanning(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: str(tmp_path))
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **k: calls.append(cmd) or type(
+        "R", (), {"returncode": 0})())
+    monkeypatch.setattr(cli, "discover", lambda *a, **k: pytest.fail("should not scan"))
+    rc = cli.main(["--update"])
+    assert rc == 0
+    assert calls and calls[0][-2:] == ["pull", "--ff-only"]
+
+
+def test_main_update_without_a_git_root_errors(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_find_repo_root", lambda f: None)
+    rc = cli.main(["--update"])
+    assert rc == 1
+    assert "pipx install --force" in capsys.readouterr().err

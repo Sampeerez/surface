@@ -174,6 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="don't interactively ask how thorough to be — just use the flags given "
                          "(default behavior is used automatically anyway when not run from a "
                          "terminal, e.g. in scripts/CI)")
+    p.add_argument("--update", action="store_true",
+                    help="pull the latest commits into this editable install right now and exit "
+                         "(works from anywhere surface is on PATH; no target needed)")
     return p
 
 
@@ -301,6 +304,20 @@ def _find_repo_root(start_file: str) -> str | None:
     return None
 
 
+def _run_update() -> int:
+    """`surface --update`: pull the latest commits right now, regardless of the once-a-day
+    check's cache or whether this is an interactive terminal — the explicit, on-demand escape
+    hatch for "I'm on PATH via pipx, I don't remember/care where the repo lives, just update"."""
+    repo_root = _find_repo_root(__file__)
+    if repo_root is None:
+        eprint(f"{C.R}Not an editable git install — nothing to pull. Reinstall with "
+               f"`pipx install --force git+https://github.com/Sampeerez/surface` instead.{C.END}")
+        return 1
+    eprint(f"{C.CY}Pulling latest changes into {repo_root} ...{C.END}")
+    result = subprocess.run(["git", "-C", repo_root, "pull", "--ff-only"])
+    return result.returncode
+
+
 def _check_for_updates(no_prompt: bool) -> None:
     """An editable install (``pipx install -e`` / ``pip install -e``) runs straight off this git
     clone, so pulling is the entire update story — no reinstall needed. Checks origin's default
@@ -393,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.set_defaults(**settings)
     args = parser.parse_args(argv)
     C.auto(args.no_color)
+    if args.update:
+        return _run_update()
     _check_for_updates(args.no_prompt)
 
     targets = _load_targets(args)

@@ -93,7 +93,8 @@ ever needing to activate a virtualenv. The difference is how you get new version
 - **Editable (local clone)**: `git pull` inside the repo is the entire update — no reinstall step,
   code changes are live immediately. `surface` also checks once a day, when run from a real
   terminal, whether `origin` has new commits and offers to pull them for you (`--no-prompt` to
-  disable).
+  disable). Don't remember/care where the clone lives? `surface --update` finds it and pulls
+  immediately from anywhere `surface` is on `PATH`, no target needed.
 - **GitHub-URL install**: this is a frozen snapshot. `pipx upgrade surface` won't fetch new commits
   (it'll say "unchanged", since there's no version bump to detect) — force a fresh snapshot
   instead: `pipx install --force "git+https://github.com/Sampeerez/surface"`.
