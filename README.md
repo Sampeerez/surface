@@ -57,12 +57,17 @@ Hosts: 42 found · 31 resolved · 9 live
   connecting to it directly and comparing what comes back against the fronted page.
 - **Reports risk, not just inventory** — subdomain takeover (dangling CNAMEs against ~29 known
   services), and public S3/GCS/Azure buckets, both verified before being reported as findings.
-- **Detects absolutely everything it can for free** — 7 passive sources, certificate transparency,
-  zone transfer, wildcard-aware bruteforce, Amass-style name permutation, TLS-SAN harvesting,
-  IPv6, mail/DNS posture, and sibling/TLD/typo-domain fuzzing — exhaustive by default.
+- **Detects absolutely everything it can for free** — 9 passive sources (two independent CT-log
+  aggregators), zone transfer, wildcard-aware bruteforce, Amass-style name permutation, TLS-SAN
+  harvesting, IPv6, mail/DNS posture, and sibling/TLD/typo-domain fuzzing — exhaustive by default.
+- **Mines live pages' own JS/CSS for hidden hostnames** — API endpoints and feature-flag hosts
+  that only ever existed inside a page's own code, never in a CT log, passive-DNS service, or any
+  wordlist, get found and fed straight back through the same resolve+probe path as everything else.
 - **Highly customizable** — profiles, config files, proxy/resolvers/rate-limiting, scope control,
-  result filters, multi-domain batch mode, diff/continuous monitoring, an HTML report, and opt-in
-  screenshots + full port scanning when you explicitly want them.
+  result filters, multi-domain batch mode, diff/continuous monitoring, an HTML report, opt-in
+  GitHub code search, and opt-in screenshots + full port scanning when you explicitly want them.
+- **One command into [exhume](https://github.com/Sampeerez/exhume)** — `--scan-secrets` hands
+  every live host straight to a locally-installed exhume for a secrets scan, no manual chaining.
 
 ## Install
 
@@ -90,6 +95,7 @@ surface example.com --profile quick                      # fast pass instead
 surface example.com --html-out report.html                # self-contained HTML report
 surface 203.0.113.9                                       # bare IP: ASN/PTR/reverse-IP only
 surface --targets-file roots.txt --json-out all.json      # batch, one root domain per line
+surface example.com --scan-secrets                         # + scan every live host with exhume
 ```
 
 <details>
@@ -99,10 +105,13 @@ surface --targets-file roots.txt --json-out all.json      # batch, one root doma
 |---|---|
 | `--profile quick\|full\|stealth` | A built-in trade-off between speed and thoroughness |
 | `--config FILE.yaml` | Your own settings file, same keys as this CLI's flags |
-| `--no-wayback` · `--no-crtsh` · `--no-zonetransfer` · `--no-hackertarget` · `--no-urlscan` | Turn off one passive source |
+| `--no-wayback` · `--no-crtsh` · `--no-zonetransfer` · `--no-hackertarget` · `--no-urlscan` · `--no-certspotter` · `--no-rapiddns` | Turn off one passive source |
+| `--no-js-mining` | Skip mining live pages' own JS/CSS for hidden hostnames |
+| `--github-token TOKEN` | Opt-in GitHub code search as a hostname source (free token, off unless provided) |
 | `--no-alterations` · `--no-bruteforce` · `--no-permutations` | Skip name permutation · fuzzing · sibling/TLD/typo domains |
 | `--no-asn` · `--no-takeover` · `--no-buckets` · `--no-dns-records` | Skip infra lookup · takeover check · bucket scan · mail posture |
 | `--no-origin-finder` | Skip looking for the real IP behind a WAF/CDN |
+| `--scan-secrets` | After discovery, scan every live host with a locally-installed `exhume` |
 | `--wordlist-size small\|medium\|large` · `--wordlist FILE` | Bruteforce wordlist size · bring your own |
 | `--exclude PATTERN` · `--include-host HOST` | Scope control (repeatable; see below) |
 | `--live-only` · `--status` · `--source` · `--tech` · `--search` | Display/export filters (see below) |
@@ -122,28 +131,36 @@ Run `surface --help` for the full list.
 <summary><b>The full pipeline, stage by stage</b></summary>
 
 ```
-assetfinder, subfinder, wayback, crt.sh, zone xfer, hackertarget, urlscan  ─┐
-                                                                             ├─> merge/dedupe
-alterations (permute already-found names) ────────────────────────────────┘
+assetfinder, subfinder, wayback, crt.sh, zone xfer, hackertarget, urlscan,     ─┐
+certspotter, rapiddns, github (opt-in, token)                                  ├─> merge/dedupe
+alterations (permute already-found names) ────────────────────────────────────┘
                  │
                  ├─> wildcard-aware bruteforce ──┐
                  │                                ├─> dnsx (resolve) ─> httpx (live, multi-port, TLS-SAN)
                  └────────────────────────────────┘                        │
                                                       new in-scope SAN hosts <──┘
                                                                  │
+                 JS-mining (live pages' own JS/CSS) ──> new in-scope hosts ──> own resolve+probe
                  ASN/PTR/reverse-IP per unique IP (gated by shared-infra) ──> related infrastructure
                  MX/SPF/DMARC for the apex domain ──────────────────────────> mail posture
                  real-origin-IP finder, only when fronted by a WAF/CDN ────> origin candidates
                  takeover check (dangling CNAMEs) ──────────────────────────> takeover findings
                  cloud bucket enumeration (S3/GCS/Azure) ───────────────────> cloud buckets
                  dnstwist (TLD/typo siblings) -> own resolve+probe ────────> sibling domains (never merged)
+                 --scan-secrets ──> hands every live host to a local exhume for a secrets scan
 ```
 
 ### Subdomain discovery (merged into one list)
 - **assetfinder** / **subfinder** / **HackerTarget** / **urlscan.io** — passive enumeration
   against public sources, all free and keyless.
-- **Wayback Machine** (`web.archive.org`'s CDX API) and **crt.sh** (certificate transparency) —
-  every hostname ever archived or ever on a cert's SANs for `*.domain`. Pure HTTPS, no binary.
+- **Wayback Machine** (`web.archive.org`'s CDX API), **crt.sh** and **certspotter.com** —
+  certificate transparency and web-archive history for `*.domain`. Two independent CT-log
+  aggregators, since crt.sh is known to be intermittently slow/502 under load.
+- **RapidDNS** — a third free, keyless passive-DNS aggregator with its own, largely non-overlapping
+  dataset.
+- **GitHub code search** — opt-in only (`--github-token`/`$GITHUB_TOKEN`; a personal token is free
+  to create but the endpoint always requires one, verified live). Mines hardcoded hostnames out of
+  config files, CI scripts, etc. that mention the target domain.
 - **Zone transfer (AXFR)** — attempts a full zone transfer against each authoritative nameserver.
   Almost always refused (correctly); when it isn't, the entire zone comes back in one shot.
 - **Alterations** — Amass-style permutation of names *already found* (swap `dev`/`staging`/`prod`
@@ -154,6 +171,11 @@ alterations (permute already-found names) ────────────�
   aware**: hits matching only the wildcard's IP(s) are labeled `[wildcard]`, never dropped.
 - **TLS certificate SANs** — every live host is probed with `httpx -tls-grab`; any *new*,
   in-scope hostname in a cert's SAN list triggers one bounded extra resolve+probe round.
+- **JS-mining** — every live page's HTML plus its same-origin JS/CSS is scanned for `*.domain`
+  substrings; any new, in-scope hostname found this way triggers the same bounded resolve+probe
+  round. The one source of coverage no passive API or wordlist can ever reach: a hostname that
+  only exists inside a page's own JS (an API endpoint, a feature-flag host) was never registered
+  anywhere a CT log or passive-DNS service would see it.
 - **IPv6** — every resolve step pulls AAAA alongside A records.
 
 ### Resolution & probing
@@ -287,7 +309,8 @@ dark-themed page.
 
 Feed the JSON straight into [exhume](https://github.com/Sampeerez/exhume)
 (`exhume report.json`) to fetch every live host found here and scan it for exposed secrets —
-leaked `.env`/config files, JS bundles, source maps, backups.
+leaked `.env`/config files, JS bundles, source maps, backups. Or skip the manual step entirely
+with `--scan-secrets`, which does exactly that in one command (needs exhume installed separately).
 
 <details>
 <summary><b>Development</b></summary>

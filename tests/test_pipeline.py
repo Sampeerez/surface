@@ -27,6 +27,11 @@ def _quiet_stages(monkeypatch):
     monkeypatch.setattr(pipeline.permutations, "discover", lambda domain, **k: [])
     monkeypatch.setattr(pipeline.hackertarget, "hostnames_for_domain", lambda domain, timeout: set())
     monkeypatch.setattr(pipeline.urlscan, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.certspotter, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.rapiddns, "hostnames_for_domain", lambda domain, timeout: set())
+    monkeypatch.setattr(pipeline.jsmine, "mine_live_hosts", lambda live, domain, timeout: set())
+    monkeypatch.setattr(pipeline.github_search, "hostnames_for_domain",
+                        lambda domain, token, timeout=20: set())
     monkeypatch.setattr(pipeline.alterations, "generate", lambda found, domain, **k: set())
     monkeypatch.setattr(pipeline.asn, "asn_for_ip", lambda ip, timeout: None)
     monkeypatch.setattr(pipeline.asn, "ptr_for_ip", lambda ip, timeout: None)
@@ -650,3 +655,84 @@ def test_discover_full_port_scan_tool_unavailable_recorded(monkeypatch):
     monkeypatch.setattr(pipeline.portscan, "scan", boom)
     result = discover("example.com", use_bruteforce=False, use_permutations=False, use_full_port_scan=True)
     assert result.skipped_tools["naabu"] == deps.OPTIONAL_TOOLS["naabu"][3]
+
+
+def test_discover_merges_certspotter_and_rapiddns(monkeypatch):
+    monkeypatch.setattr(pipeline.certspotter, "hostnames_for_domain",
+                        lambda domain, timeout: {"cs.example.com"})
+    monkeypatch.setattr(pipeline.rapiddns, "hostnames_for_domain",
+                        lambda domain, timeout: {"rd.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["cs.example.com"].sources == ["certspotter"]
+    assert by_host["rd.example.com"].sources == ["rapiddns"]
+
+
+def test_discover_js_mining_round_adds_and_reprobes_new_host(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"www.example.com"})
+
+    def fake_dnsx(hosts, timeout, **k):
+        return {h: ["1.2.3.4"] for h in hosts}
+
+    def fake_httpx(hosts, timeout, **k):
+        out = {}
+        if "www.example.com" in hosts:
+            out["www.example.com"] = {"url": "https://www.example.com", "status_code": 200,
+                                      "title": None, "webserver": None, "tech": [],
+                                      "ips": ["1.2.3.4"], "tls_sans": []}
+        if "hidden.example.com" in hosts:
+            out["hidden.example.com"] = {"url": "https://hidden.example.com", "status_code": 200,
+                                         "title": None, "webserver": None, "tech": [],
+                                         "ips": ["1.2.3.4"], "tls_sans": []}
+        return out
+
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", fake_dnsx)
+    monkeypatch.setattr(pipeline.runners, "run_httpx", fake_httpx)
+    monkeypatch.setattr(pipeline.jsmine, "mine_live_hosts",
+                        lambda live, domain, timeout: {"hidden.example.com"})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+
+    by_host = {h.host: h for h in result.hosts}
+    assert "hidden.example.com" in by_host
+    assert by_host["hidden.example.com"].sources == ["js-mining"]
+    assert by_host["hidden.example.com"].is_live is True
+
+
+def test_discover_js_mining_disabled_via_flag(monkeypatch):
+    monkeypatch.setattr(pipeline.runners, "run_assetfinder", lambda domain, timeout: {"www.example.com"})
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+    monkeypatch.setattr(pipeline.runners, "run_httpx",
+                        lambda hosts, timeout, **k: {"www.example.com":
+                                                     {"url": "https://www.example.com", "status_code": 200,
+                                                      "title": None, "webserver": None, "tech": [],
+                                                      "ips": ["1.2.3.4"], "tls_sans": []}})
+    called = []
+    monkeypatch.setattr(pipeline.jsmine, "mine_live_hosts",
+                        lambda live, domain, timeout: called.append(1) or {"hidden.example.com"})
+
+    discover("example.com", use_bruteforce=False, use_permutations=False, use_js_mining=False)
+    assert called == []
+
+
+def test_discover_github_source_skipped_without_token(monkeypatch):
+    called = []
+    monkeypatch.setattr(pipeline.github_search, "hostnames_for_domain",
+                        lambda domain, token, timeout=20: called.append(1) or set())
+    discover("example.com", use_bruteforce=False, use_permutations=False,
+            use_github=True, github_token=None)
+    assert called == []
+
+
+def test_discover_github_source_runs_with_token(monkeypatch):
+    monkeypatch.setattr(pipeline.github_search, "hostnames_for_domain",
+                        lambda domain, token, timeout=20: {"gh.example.com"} if token == "abc" else set())
+    monkeypatch.setattr(pipeline.runners, "run_dnsx", lambda hosts, timeout, **k: {h: ["1.2.3.4"] for h in hosts})
+
+    result = discover("example.com", use_bruteforce=False, use_permutations=False,
+                      use_github=True, github_token="abc")
+    by_host = {h.host: h for h in result.hosts}
+    assert by_host["gh.example.com"].sources == ["github"]

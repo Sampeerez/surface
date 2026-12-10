@@ -223,3 +223,48 @@ def test_prepare_dependencies_installs_gowitness_when_screenshots_flag_set(monke
     _real_prepare_dependencies(args)
     assert "gowitness" in install_calls
     assert "naabu" not in install_calls
+
+
+def test_main_scan_secrets_rejected_with_targets_file(tmp_path, capsys):
+    p = tmp_path / "targets.txt"
+    p.write_text("example.com\nexample.org\n")
+    with pytest.raises(SystemExit):
+        cli.main(["--targets-file", str(p), "--scan-secrets", "--no-autoinstall"])
+    assert "--scan-secrets" in capsys.readouterr().err
+
+
+def test_main_scan_secrets_hints_when_exhume_missing(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    cli.main(["example.com", "--scan-secrets", "--no-autoinstall"])
+    err = capsys.readouterr().err
+    assert "exhume not found" in err
+    assert "github.com/Sampeerez/exhume" in err
+
+
+def test_main_scan_secrets_invokes_exhume_on_json_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/exhume")
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd: calls.append(cmd))
+    out = tmp_path / "report.json"
+    cli.main(["example.com", "--json-out", str(out), "--scan-secrets", "--no-autoinstall"])
+    assert calls == [["/usr/local/bin/exhume", str(out)]]
+
+
+def test_main_scan_secrets_writes_its_own_temp_report_without_json_out(monkeypatch):
+    import os
+
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/exhume")
+    calls = []
+
+    def fake_run(cmd):
+        calls.append(cmd)
+        with open(cmd[1], encoding="utf-8") as f:
+            assert json.load(f)["target"] == "example.com"
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    cli.main(["example.com", "--scan-secrets", "--no-autoinstall"])
+    assert len(calls) == 1
+    assert not os.path.exists(calls[0][1])  # cleaned up after use

@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 
 from . import config, deps
 from .console import Colors as C
@@ -55,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="write a self-contained dark-themed HTML report (single-target runs only)")
     p.add_argument("--diff", metavar="PATH",
                    help="compare against a previous --json-out result (single-target runs only)")
+    p.add_argument("--scan-secrets", action="store_true",
+                   help="after discovery, scan every live host for exposed secrets via a "
+                        "locally-installed `exhume` (single-target runs only; exhume installs "
+                        "separately — see https://github.com/Sampeerez/exhume)")
 
     cfg = p.add_argument_group("profile / config")
     cfg.add_argument("--profile", choices=sorted(config.PROFILES), help="quick=fast pass, "
@@ -69,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     stages.add_argument("--no-zonetransfer", action="store_true", help="skip the AXFR zone-transfer attempt")
     stages.add_argument("--no-hackertarget", action="store_true", help="skip HackerTarget's passive lookup")
     stages.add_argument("--no-urlscan", action="store_true", help="skip urlscan.io's passive search")
+    stages.add_argument("--no-certspotter", action="store_true",
+                        help="skip certspotter.com's certificate-transparency search")
+    stages.add_argument("--no-rapiddns", action="store_true", help="skip rapiddns.io's passive lookup")
+    stages.add_argument("--no-js-mining", action="store_true",
+                        help="skip mining live pages' own JS/CSS for hidden hostnames")
+    stages.add_argument("--github-token", default=None, metavar="TOKEN",
+                        help="enables GitHub code search as a hostname source (free to create, "
+                             "off unless provided; falls back to $GITHUB_TOKEN)")
     stages.add_argument("--no-alterations", action="store_true",
                         help="skip permuting already-found names (env words, numbers, suffixes)")
     stages.add_argument("--no-bruteforce", action="store_true", help="skip subdomain fuzzing/bruteforce")
@@ -137,6 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
     to.add_argument("--dnstwist-timeout", type=int, default=180, metavar="SEC")
     to.add_argument("--hackertarget-timeout", type=int, default=15, metavar="SEC")
     to.add_argument("--urlscan-timeout", type=int, default=20, metavar="SEC")
+    to.add_argument("--certspotter-timeout", type=int, default=20, metavar="SEC")
+    to.add_argument("--rapiddns-timeout", type=int, default=20, metavar="SEC")
+    to.add_argument("--js-mining-timeout", type=int, default=10, metavar="SEC")
     to.add_argument("--asn-timeout", type=int, default=10, metavar="SEC")
     to.add_argument("--reverse-ip-timeout", type=int, default=15, metavar="SEC")
     to.add_argument("--buckets-timeout", type=int, default=10, metavar="SEC")
@@ -214,6 +233,9 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
         zonetransfer_timeout=args.zonetransfer_timeout,
         hackertarget_timeout=args.hackertarget_timeout,
         urlscan_timeout=args.urlscan_timeout,
+        certspotter_timeout=args.certspotter_timeout,
+        rapiddns_timeout=args.rapiddns_timeout,
+        js_mining_timeout=args.js_mining_timeout,
         bruteforce_timeout=args.bruteforce_timeout,
         dnstwist_timeout=args.dnstwist_timeout,
         asn_timeout=args.asn_timeout,
@@ -224,6 +246,10 @@ def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
         use_zonetransfer=not args.no_zonetransfer,
         use_hackertarget=not args.no_hackertarget,
         use_urlscan=not args.no_urlscan,
+        use_certspotter=not args.no_certspotter,
+        use_rapiddns=not args.no_rapiddns,
+        use_js_mining=not args.no_js_mining,
+        use_github=True, github_token=args.github_token or os.environ.get("GITHUB_TOKEN"),
         use_alterations=not args.no_alterations,
         use_bruteforce=not args.no_bruteforce,
         use_permutations=not args.no_permutations,
@@ -278,6 +304,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--diff only supports a single target, not --targets-file")
     if args.html_out and len(targets) > 1:
         parser.error("--html-out only supports a single target, not --targets-file")
+    if args.scan_secrets and len(targets) > 1:
+        parser.error("--scan-secrets only supports a single target, not --targets-file")
 
     eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
            f"Authorized targets only.{C.END}")
@@ -308,7 +336,35 @@ def main(argv: list[str] | None = None) -> int:
             with open(args.json_out, "w", encoding="utf-8") as f:
                 json.dump([r.to_dict() for r in results], f, indent=2, ensure_ascii=False)
         eprint(f"{C.GR}JSON written to {args.json_out}{C.END}")
+
+    if args.scan_secrets:
+        _chain_into_exhume(results[0], args.json_out)
     return 0
+
+
+def _chain_into_exhume(result: DiscoveryResult, json_out_path: str | None) -> None:
+    """Collapse `surface ... --json-out r.json && exhume r.json` into one command: run a
+    locally-installed exhume against this result's live hosts. Missing exhume is a hint, not a
+    hard failure — exhume is a separate project the user installs on their own."""
+    exhume_bin = shutil.which("exhume")
+    if not exhume_bin:
+        eprint(f"{C.Y}--scan-secrets: exhume not found on PATH — install it from "
+               f"https://github.com/Sampeerez/exhume and try again{C.END}")
+        return
+
+    report_path, tmp_path = json_out_path, None
+    if not report_path:
+        fd, tmp_path = tempfile.mkstemp(suffix=".json", prefix="surface_report_")
+        os.close(fd)
+        write_json(result, tmp_path)
+        report_path = tmp_path
+    try:
+        eprint(f"{C.CY}{C.BOLD}--scan-secrets{C.END}{C.CY}: handing every live host to exhume...{C.END}")
+        sys.stdout.flush()  # keep this report's own output ahead of exhume's when piped to a file
+        subprocess.run([exhume_bin, report_path])
+    finally:
+        if tmp_path:
+            os.unlink(tmp_path)
 
 
 if __name__ == "__main__":

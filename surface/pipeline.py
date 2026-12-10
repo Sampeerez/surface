@@ -31,13 +31,17 @@ from . import (
     asn,
     bruteforce,
     buckets,
+    certspotter,
     crtsh,
     deps,
     dns_records,
+    github_search,
     hackertarget,
+    jsmine,
     origin,
     permutations,
     portscan,
+    rapiddns,
     runners,
     screenshots,
     takeover,
@@ -227,7 +231,8 @@ def discover(
     dns_timeout: int = 180, http_timeout: int = 240,
     assetfinder_timeout: int = 120, subfinder_timeout: int = 180, wayback_timeout: int = 30,
     crtsh_timeout: int = 30, zonetransfer_timeout: int = 20, hackertarget_timeout: int = 15,
-    urlscan_timeout: int = 20,
+    urlscan_timeout: int = 20, certspotter_timeout: int = 20, rapiddns_timeout: int = 20,
+    js_mining_timeout: int = 10,
     bruteforce_timeout: int = 900, dnstwist_timeout: int = 180,
     asn_timeout: int = 10, reverse_ip_timeout: int = 15,
     takeover_dns_timeout: int = 60, takeover_http_timeout: int = 60,
@@ -237,6 +242,8 @@ def discover(
     screenshots_timeout: int = 600, screenshots_threads: int = 6, screenshots_page_timeout: int = 30,
     use_wayback: bool = True, use_crtsh: bool = True, use_zonetransfer: bool = True,
     use_hackertarget: bool = True, use_urlscan: bool = True, use_alterations: bool = True,
+    use_certspotter: bool = True, use_rapiddns: bool = True, use_js_mining: bool = True,
+    use_github: bool = False, github_token: str | None = None,
     use_bruteforce: bool = True, use_permutations: bool = True,
     use_asn: bool = True, use_takeover: bool = True, use_buckets: bool = True,
     use_dns_records: bool = True, use_origin_finder: bool = True,
@@ -297,11 +304,13 @@ def discover(
     # --- passive collectors, in parallel ---
     sources_used = ["assetfinder", "subfinder"]
     for name, flag in (("wayback", use_wayback), ("crt.sh", use_crtsh), ("zone transfer", use_zonetransfer),
-                       ("hackertarget", use_hackertarget), ("urlscan", use_urlscan)):
+                       ("hackertarget", use_hackertarget), ("urlscan", use_urlscan),
+                       ("certspotter", use_certspotter), ("rapiddns", use_rapiddns),
+                       ("github", use_github and bool(github_token))):
         if flag:
             sources_used.append(name)
     progress(f"enumerating subdomains ({', '.join(sources_used)})")
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         futs = {
             "assetfinder": pool.submit(_try, lambda: runners.run_assetfinder(domain, assetfinder_timeout),
                                        skipped, set()),
@@ -319,6 +328,12 @@ def discover(
             futs["hackertarget"] = pool.submit(hackertarget.hostnames_for_domain, domain, hackertarget_timeout)
         if use_urlscan:
             futs["urlscan"] = pool.submit(urlscan.hostnames_for_domain, domain, urlscan_timeout)
+        if use_certspotter:
+            futs["certspotter"] = pool.submit(certspotter.hostnames_for_domain, domain, certspotter_timeout)
+        if use_rapiddns:
+            futs["rapiddns"] = pool.submit(rapiddns.hostnames_for_domain, domain, rapiddns_timeout)
+        if use_github and github_token:
+            futs["github"] = pool.submit(github_search.hostnames_for_domain, domain, github_token)
         for source, fut in futs.items():
             for h in fut.result():
                 h = h.strip(".").lower()
@@ -379,6 +394,23 @@ def discover(
             san_live = _try(lambda: runners.run_httpx(set(san_resolved), http_timeout,
                                                        extra_ports=extra_ports, **net), skipped, {})
             live.update(san_live)
+
+    # --- one bounded extra round for new in-scope hostnames mined from live pages' own JS/CSS —
+    # a hostname that only exists inside a page's own JS was never going to show up in a CT log,
+    # passive-DNS service, or a wordlist guess ---
+    if use_js_mining and live:
+        progress(f"mining {len(live)} live page(s) + their JS/CSS for hidden hostnames")
+        mined = _try(lambda: jsmine.mine_live_hosts(live, domain, js_mining_timeout), skipped, set())
+        js_hosts = {h for h in mined if (h == domain or h.endswith("." + domain)) and h not in by_host}
+        if js_hosts:
+            for h in js_hosts:
+                by_host.setdefault(h, set()).add("js-mining")
+            js_resolved = _try(lambda: runners.run_dnsx(js_hosts, dns_timeout, **net), skipped, {})
+            resolved.update(js_resolved)
+            if js_resolved:
+                js_live = _try(lambda: runners.run_httpx(set(js_resolved), http_timeout,
+                                                         extra_ports=extra_ports, **net), skipped, {})
+                live.update(js_live)
 
     # --- organization infrastructure: ASN, netblocks, PTR, reverse-IP ---
     asn_info: list[dict] = []
