@@ -268,3 +268,82 @@ def test_main_scan_secrets_writes_its_own_temp_report_without_json_out(monkeypat
     cli.main(["example.com", "--scan-secrets", "--no-autoinstall"])
     assert len(calls) == 1
     assert not os.path.exists(calls[0][1])  # cleaned up after use
+
+
+def test_main_watch_rejected_with_targets_file(tmp_path, capsys):
+    p = tmp_path / "targets.txt"
+    p.write_text("example.com\nexample.org\n")
+    with pytest.raises(SystemExit):
+        cli.main(["--targets-file", str(p), "--watch", "10", "--no-autoinstall"])
+    assert "--watch" in capsys.readouterr().err
+
+
+def test_main_watch_first_cycle_prints_report_then_diffs_on_later_cycles(monkeypatch, capsys):
+    calls = []
+
+    def fake_discover(target, **k):
+        calls.append(target)
+        hosts = [HostRecord(host="a.example.com", sources=["x"], ips=["1.2.3.4"])] if len(calls) > 1 else []
+        return _fake_result(target, hosts=hosts)
+
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    rc = cli.main(["example.com", "--watch", "5", "--no-autoinstall"])
+    assert rc == 0
+    out = capsys.readouterr()
+    assert out.err.count("watch cycle") == 2
+    assert "Stopped watching after 2 cycle(s)" in out.err
+    assert "+ 1 new host(s)" in out.out  # second cycle's diff vs the first (empty) cycle
+    assert sleeps == [5, 5]
+
+
+def test_main_watch_rewrites_json_and_html_each_cycle(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    calls = {"json": 0, "html": 0}
+    monkeypatch.setattr(cli, "write_json", lambda result, path: calls.__setitem__("json", calls["json"] + 1))
+    monkeypatch.setattr(cli, "write_html", lambda result, path: calls.__setitem__("html", calls["html"] + 1))
+
+    def fake_sleep(seconds):
+        if calls["json"] >= 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    out_json, out_html = tmp_path / "r.json", tmp_path / "r.html"
+    cli.main(["example.com", "--watch", "1", "--json-out", str(out_json), "--html-out", str(out_html),
+             "--no-autoinstall"])
+    assert calls == {"json": 2, "html": 2}
+
+
+def test_main_watch_with_scan_secrets_chains_every_cycle(monkeypatch):
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    chain_calls = []
+    monkeypatch.setattr(cli, "_chain_into_exhume", lambda result, json_out: chain_calls.append(1))
+
+    def fake_sleep(seconds):
+        if len(chain_calls) >= 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    cli.main(["example.com", "--watch", "1", "--scan-secrets", "--no-autoinstall"])
+    assert len(chain_calls) == 2
+
+
+def test_main_watch_seeds_first_cycle_from_diff_baseline(monkeypatch, tmp_path):
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"hosts": [], "takeover_findings": [], "origin_candidates": []}))
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(
+        target, hosts=[HostRecord(host="new.example.com", sources=["x"], ips=["1.2.3.4"])]))
+
+    def fake_sleep(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    rc = cli.main(["example.com", "--watch", "1", "--diff", str(baseline), "--no-autoinstall"])
+    assert rc == 0

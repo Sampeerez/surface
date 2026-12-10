@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime
 
 from . import config, deps
 from .console import Colors as C
@@ -63,6 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="after discovery, scan every live host for exposed secrets via a "
                         "locally-installed `exhume` (single-target runs only; exhume installs "
                         "separately — see https://github.com/Sampeerez/exhume)")
+    p.add_argument("--watch", type=int, default=0, metavar="SECONDS",
+                   help="continuous monitoring: repeat discovery every SECONDS, printing a diff "
+                        "against the previous cycle (Ctrl+C to stop); single-target only")
 
     cfg = p.add_argument_group("profile / config")
     cfg.add_argument("--profile", choices=sorted(config.PROFILES), help="quick=fast pass, "
@@ -306,11 +311,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--html-out only supports a single target, not --targets-file")
     if args.scan_secrets and len(targets) > 1:
         parser.error("--scan-secrets only supports a single target, not --targets-file")
+    if args.watch and len(targets) > 1:
+        parser.error("--watch only supports a single target, not --targets-file")
 
     eprint(f"{C.CY}{C.BOLD}surface{C.END}{C.CY} — attack-surface discovery. "
            f"Authorized targets only.{C.END}")
     if not args.no_autoinstall:
         _prepare_dependencies(args)
+
+    if args.watch:
+        return _watch_loop(targets[0], args)
 
     results = []
     for i, target in enumerate(targets):
@@ -339,6 +349,43 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.scan_secrets:
         _chain_into_exhume(results[0], args.json_out)
+    return 0
+
+
+def _watch_loop(target: str, args: argparse.Namespace) -> int:
+    """Continuous monitoring: repeat discovery every args.watch seconds, diffing each cycle
+    against the previous one. No state file between separate process runs — stopping and
+    restarting starts a fresh baseline unless --diff PREVIOUS.json seeds the first comparison,
+    exactly the existing one-shot --diff contract."""
+    previous: dict | None = None
+    if args.diff:
+        with open(args.diff, encoding="utf-8") as f:
+            previous = json.load(f)
+
+    cycle = 0
+    try:
+        while True:
+            cycle += 1
+            eprint(f"{C.CY}{C.BOLD}=== watch cycle {cycle} — "
+                   f"{datetime.now().isoformat(timespec='seconds')} ==={C.END}")
+            result = _run_one(target, args)
+            if previous is not None:
+                print_diff(compare(previous, result.to_dict()))
+            else:
+                print_report(result)
+
+            if args.html_out:
+                write_html(result, args.html_out)
+            if args.json_out:
+                write_json(result, args.json_out)
+            if args.scan_secrets:
+                _chain_into_exhume(result, args.json_out)
+
+            previous = result.to_dict()
+            sys.stdout.flush()
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        eprint(f"\n{C.GR}Stopped watching after {cycle} cycle(s).{C.END}")
     return 0
 
 

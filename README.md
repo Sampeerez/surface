@@ -96,6 +96,7 @@ surface example.com --html-out report.html                # self-contained HTML 
 surface 203.0.113.9                                       # bare IP: ASN/PTR/reverse-IP only
 surface --targets-file roots.txt --json-out all.json      # batch, one root domain per line
 surface example.com --scan-secrets                         # + scan every live host with exhume
+surface example.com --watch 3600 --json-out state.json     # continuous monitoring, hourly
 ```
 
 <details>
@@ -118,6 +119,7 @@ surface example.com --scan-secrets                         # + scan every live h
 | `--proxy URL` · `--resolvers LIST` · `--rate-limit N` | Network controls, passed to dnsx/httpx/subfinder |
 | `--targets-file FILE` | Multiple root domains, one per line |
 | `--diff PREVIOUS.json` | What's new/gone since a prior `--json-out` run |
+| `--watch SECONDS` | Continuous monitoring: repeat discovery on an interval, diffing each cycle (Ctrl+C to stop) |
 | `--screenshots` · `--full-port-scan` | Opt-in only — see below |
 | `--json-out FILE` · `--html-out FILE` | Output formats |
 | `--no-autoinstall` | Never install anything automatically |
@@ -282,6 +284,13 @@ surface example.com --diff previous.json                 # what's new/gone since
 
 `--diff` compares against a prior `--json-out` snapshot: new/gone hosts, newly-live/no-longer-live,
 any new takeover finding, and any new origin-IP candidate — the basis for scheduled scanning.
+
+`--watch SECONDS` runs that same diff continuously in one process: discovery repeats every
+SECONDS, each cycle diffed against the one before it (the first cycle, or every cycle when
+`--diff PREVIOUS.json` seeds a baseline, prints the full report instead). `--json-out`/`--html-out`
+get overwritten each cycle with the latest state; `--scan-secrets` runs every cycle too if passed.
+Stop with Ctrl+C. There's no on-disk state between separate runs — stopping and starting again
+begins a fresh baseline unless you seed it with `--diff`.
 
 ## Opt-in only (off by default — more invasive or resource-heavy)
 
