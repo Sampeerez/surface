@@ -174,6 +174,16 @@ def _try(fn, skipped: dict[str, str], default):
     except ToolUnavailable as e:
         skipped[str(e)] = _hint_for(str(e))
         return default
+    except FileNotFoundError as e:
+        # A bundled resource file (e.g. the takeover fingerprint list) missing from this
+        # install shouldn't lose everything already found by then — surface it as a normal
+        # skipped stage instead of crashing the whole run.
+        skipped[f"missing file: {e.filename or e}"] = (
+            "a bundled resource is missing from this install — usually a broken/incomplete "
+            "package; reinstall with `pipx install --force "
+            "git+https://github.com/Sampeerez/surface` (or `git pull` for an editable install)"
+        )
+        return default
 
 
 def _investigate_ip(ip: str, timeout: int, skipped: dict[str, str]) -> dict:

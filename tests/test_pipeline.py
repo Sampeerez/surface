@@ -141,6 +141,22 @@ def test_discover_missing_python_package_gets_pip_hint(monkeypatch):
     assert result.skipped_tools["dnspython"] == "pip install dnspython"
 
 
+def test_discover_missing_bundled_file_is_skipped_not_fatal(monkeypatch):
+    """A broken/incomplete install missing a bundled data file (e.g. a bad package build)
+    shouldn't crash the whole run and lose everything already found by that point — it should
+    be recorded as a skipped stage instead, same as a missing external tool."""
+    def boom(hosts, **k):
+        raise FileNotFoundError(2, "No such file or directory",
+                                "/fake/surface/wordlists/takeover_fingerprints.json")
+
+    monkeypatch.setattr(pipeline.takeover, "check", boom)
+    result = discover("example.com", use_bruteforce=False, use_permutations=False)
+    assert result.takeover_findings == []
+    assert any("missing file" in k for k in result.skipped_tools)
+    hint = next(v for k, v in result.skipped_tools.items() if "missing file" in k)
+    assert "pipx install --force" in hint
+
+
 def test_discovery_result_to_dict_counts():
     hosts = [
         HostRecord(host="a", sources=["x"], ips=["1.1.1.1"], live={"status_code": 200}),
