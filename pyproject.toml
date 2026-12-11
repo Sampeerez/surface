@@ -33,7 +33,7 @@ surface = "surface.cli:main"
 include = ["surface*"]
 
 [tool.setuptools.package-data]
-surface = ["wordlists/*.txt"]
+surface = ["wordlists/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
