@@ -546,3 +546,17 @@ def test_run_one_uses_spinner_when_a_tty(monkeypatch):
 def _args_with_defaults():
     parser = cli.build_parser()
     return parser.parse_args(["example.com"])
+
+
+def test_fit_to_terminal_truncates_lines_longer_than_the_terminal(monkeypatch):
+    monkeypatch.setattr(cli.shutil, "get_terminal_size",
+                        lambda fallback=(80, 24): type("S", (), {"columns": 20, "lines": 24})())
+    out = cli._fit_to_terminal("-> a very long stage description that would otherwise wrap")
+    assert len(out) == 20
+    assert out.endswith("…")
+
+
+def test_fit_to_terminal_leaves_short_lines_untouched(monkeypatch):
+    monkeypatch.setattr(cli.shutil, "get_terminal_size",
+                        lambda fallback=(80, 24): type("S", (), {"columns": 80, "lines": 24})())
+    assert cli._fit_to_terminal("-> short stage") == "-> short stage"

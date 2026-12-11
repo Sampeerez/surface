@@ -235,6 +235,17 @@ def _build_display_filter(args: argparse.Namespace) -> DisplayFilter:
                          source=args.source, search=args.search)
 
 
+def _fit_to_terminal(line: str) -> str:
+    """Truncate to the terminal's actual width. \\r only rewinds to the start of the terminal
+    ROW the cursor is currently on, and \\033[K only clears from there to the end of that row —
+    so a line longer than the terminal is wide wraps onto a second row that neither ever
+    touches, leaving it behind on every redraw and piling up a new copy underneath each time."""
+    width = shutil.get_terminal_size(fallback=(100, 24)).columns
+    if width <= 1 or len(line) <= width:
+        return line
+    return line[: width - 1] + "…"
+
+
 class _Spinner:
     """A live, in-place "still working" indicator for one pipeline stage — stages like
     bruteforcing 110k candidates or a full port scan can otherwise sit silent for minutes with
@@ -256,14 +267,16 @@ class _Spinner:
         while not self._stop_event.wait(0.2):
             elapsed = int(time.monotonic() - start)
             frame = self._FRAMES[i % len(self._FRAMES)]
-            sys.stderr.write(f"\r{C.DIM}-> {self.label} {frame} {elapsed}s{C.END}\033[K")
+            line = _fit_to_terminal(f"-> {self.label} {frame} {elapsed}s")
+            sys.stderr.write(f"\r{C.DIM}{line}{C.END}\033[K")
             sys.stderr.flush()
             i += 1
 
     def stop(self) -> None:
         self._stop_event.set()
         self._thread.join(timeout=1)
-        sys.stderr.write(f"\r{C.DIM}-> {self.label}{C.END}\033[K\n")
+        line = _fit_to_terminal(f"-> {self.label}")
+        sys.stderr.write(f"\r{C.DIM}{line}{C.END}\033[K\n")
         sys.stderr.flush()
 
 
