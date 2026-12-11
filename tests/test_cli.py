@@ -496,3 +496,53 @@ def test_main_update_without_a_git_root_errors(monkeypatch, capsys):
     rc = cli.main(["--update"])
     assert rc == 1
     assert "pipx install --force" in capsys.readouterr().err
+
+
+def test_spinner_starts_and_stops_cleanly():
+    spinner = cli._Spinner("doing a thing")
+    spinner.start()
+    spinner.stop()  # should not hang or raise even if stopped almost immediately
+
+
+def test_run_one_prints_plain_progress_when_not_a_tty(monkeypatch, capsys):
+    monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: False)
+    captured = {}
+
+    def fake_discover(target, **k):
+        captured["on_progress"] = k["on_progress"]
+        k["on_progress"]("a stage happened")
+        return _fake_result(target)
+
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    cli._run_one("example.com", _args_with_defaults())
+    assert "-> a stage happened" in capsys.readouterr().err
+
+
+def test_run_one_uses_spinner_when_a_tty(monkeypatch):
+    monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: True)
+    started = []
+    stopped = []
+    real_init = cli._Spinner.__init__
+
+    def tracking_init(self, label):
+        real_init(self, label)
+        started.append(label)
+
+    monkeypatch.setattr(cli._Spinner, "__init__", tracking_init)
+    monkeypatch.setattr(cli._Spinner, "start", lambda self: None)  # don't actually spawn a thread
+    monkeypatch.setattr(cli._Spinner, "stop", lambda self: stopped.append(self.label))
+
+    def fake_discover(target, **k):
+        k["on_progress"]("stage one")
+        k["on_progress"]("stage two")
+        return _fake_result(target)
+
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    cli._run_one("example.com", _args_with_defaults())
+    assert started == ["stage one", "stage two"]
+    assert stopped == ["stage one", "stage two"]  # each stage's spinner stopped before the next
+
+
+def _args_with_defaults():
+    parser = cli.build_parser()
+    return parser.parse_args(["example.com"])

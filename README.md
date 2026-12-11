@@ -123,6 +123,12 @@ surface example.com --scan-secrets                         # + scan every live h
 surface example.com --watch 3600 --json-out state.json     # continuous monitoring, hourly
 ```
 
+From a real terminal, each stage shows a live spinner with elapsed time (e.g.
+`-> fuzzing 110000 candidate subdomain(s) with dnsx ⠹ 42s`) instead of sitting silent — stages
+like a large bruteforce or a full port scan can otherwise run for minutes with nothing printed.
+Piped/redirected output (scripts, CI, `| tee log.txt`) gets the plain one-line-per-stage output
+instead, same as always.
+
 <details>
 <summary><b>All the options</b></summary>
 

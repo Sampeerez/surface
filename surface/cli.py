@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 
@@ -234,61 +235,107 @@ def _build_display_filter(args: argparse.Namespace) -> DisplayFilter:
                          source=args.source, search=args.search)
 
 
-def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
-    def on_progress(stage: str) -> None:
-        eprint(f"{C.DIM}-> {stage}{C.END}")
+class _Spinner:
+    """A live, in-place "still working" indicator for one pipeline stage — stages like
+    bruteforcing 110k candidates or a full port scan can otherwise sit silent for minutes with
+    nothing printed at all. Rewrites a single line (via \\r) rather than scrolling the terminal;
+    finalizes to a single plain line, identical to the old static print, once stopped."""
+    _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
-    result = discover(
-        target,
-        dns_timeout=args.dns_timeout,
-        http_timeout=args.http_timeout,
-        assetfinder_timeout=args.assetfinder_timeout,
-        subfinder_timeout=args.subfinder_timeout,
-        wayback_timeout=args.wayback_timeout,
-        crtsh_timeout=args.crtsh_timeout,
-        zonetransfer_timeout=args.zonetransfer_timeout,
-        hackertarget_timeout=args.hackertarget_timeout,
-        urlscan_timeout=args.urlscan_timeout,
-        certspotter_timeout=args.certspotter_timeout,
-        rapiddns_timeout=args.rapiddns_timeout,
-        js_mining_timeout=args.js_mining_timeout,
-        bruteforce_timeout=args.bruteforce_timeout,
-        dnstwist_timeout=args.dnstwist_timeout,
-        asn_timeout=args.asn_timeout,
-        reverse_ip_timeout=args.reverse_ip_timeout,
-        buckets_timeout=args.buckets_timeout,
-        use_wayback=not args.no_wayback,
-        use_crtsh=not args.no_crtsh,
-        use_zonetransfer=not args.no_zonetransfer,
-        use_hackertarget=not args.no_hackertarget,
-        use_urlscan=not args.no_urlscan,
-        use_certspotter=not args.no_certspotter,
-        use_rapiddns=not args.no_rapiddns,
-        use_js_mining=not args.no_js_mining,
-        use_github=True, github_token=args.github_token or os.environ.get("GITHUB_TOKEN"),
-        use_alterations=not args.no_alterations,
-        use_bruteforce=not args.no_bruteforce,
-        use_permutations=not args.no_permutations,
-        use_asn=not args.no_asn,
-        use_takeover=not args.no_takeover,
-        use_buckets=not args.no_buckets,
-        use_dns_records=not args.no_dns_records,
-        use_origin_finder=not args.no_origin_finder,
-        use_screenshots=args.screenshots,
-        screenshots_out_dir=args.screenshots_out,
-        use_full_port_scan=args.full_port_scan,
-        full_port_scan_spec=args.full_port_scan_ports,
-        full_port_scan_rate=args.full_port_scan_rate,
-        full_port_scan_exclude_cdn=args.full_port_scan_exclude_cdn,
-        wordlist_path=args.wordlist,
-        wordlist_size=args.wordlist_size,
-        extra_ports=args.ports or None,
-        proxy=args.proxy,
-        resolvers=args.resolvers,
-        rate_limit=args.rate_limit,
-        scope=_build_scope(args),
-        on_progress=on_progress,
-    )
+    def __init__(self, label: str):
+        self.label = label
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        start = time.monotonic()
+        i = 0
+        while not self._stop_event.wait(0.2):
+            elapsed = int(time.monotonic() - start)
+            frame = self._FRAMES[i % len(self._FRAMES)]
+            sys.stderr.write(f"\r{C.DIM}-> {self.label} {frame} {elapsed}s{C.END}\033[K")
+            sys.stderr.flush()
+            i += 1
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._thread.join(timeout=1)
+        sys.stderr.write(f"\r{C.DIM}-> {self.label}{C.END}\033[K\n")
+        sys.stderr.flush()
+
+
+def _run_one(target: str, args: argparse.Namespace) -> DiscoveryResult:
+    current_spinner: list[_Spinner | None] = [None]
+
+    def on_progress(stage: str) -> None:
+        if current_spinner[0]:
+            current_spinner[0].stop()
+        if sys.stderr.isatty():
+            spinner = _Spinner(stage)
+            spinner.start()
+            current_spinner[0] = spinner
+        else:
+            eprint(f"{C.DIM}-> {stage}{C.END}")
+            current_spinner[0] = None
+
+    try:
+        result = discover(
+            target,
+            dns_timeout=args.dns_timeout,
+            http_timeout=args.http_timeout,
+            assetfinder_timeout=args.assetfinder_timeout,
+            subfinder_timeout=args.subfinder_timeout,
+            wayback_timeout=args.wayback_timeout,
+            crtsh_timeout=args.crtsh_timeout,
+            zonetransfer_timeout=args.zonetransfer_timeout,
+            hackertarget_timeout=args.hackertarget_timeout,
+            urlscan_timeout=args.urlscan_timeout,
+            certspotter_timeout=args.certspotter_timeout,
+            rapiddns_timeout=args.rapiddns_timeout,
+            js_mining_timeout=args.js_mining_timeout,
+            bruteforce_timeout=args.bruteforce_timeout,
+            dnstwist_timeout=args.dnstwist_timeout,
+            asn_timeout=args.asn_timeout,
+            reverse_ip_timeout=args.reverse_ip_timeout,
+            buckets_timeout=args.buckets_timeout,
+            use_wayback=not args.no_wayback,
+            use_crtsh=not args.no_crtsh,
+            use_zonetransfer=not args.no_zonetransfer,
+            use_hackertarget=not args.no_hackertarget,
+            use_urlscan=not args.no_urlscan,
+            use_certspotter=not args.no_certspotter,
+            use_rapiddns=not args.no_rapiddns,
+            use_js_mining=not args.no_js_mining,
+            use_github=True, github_token=args.github_token or os.environ.get("GITHUB_TOKEN"),
+            use_alterations=not args.no_alterations,
+            use_bruteforce=not args.no_bruteforce,
+            use_permutations=not args.no_permutations,
+            use_asn=not args.no_asn,
+            use_takeover=not args.no_takeover,
+            use_buckets=not args.no_buckets,
+            use_dns_records=not args.no_dns_records,
+            use_origin_finder=not args.no_origin_finder,
+            use_screenshots=args.screenshots,
+            screenshots_out_dir=args.screenshots_out,
+            use_full_port_scan=args.full_port_scan,
+            full_port_scan_spec=args.full_port_scan_ports,
+            full_port_scan_rate=args.full_port_scan_rate,
+            full_port_scan_exclude_cdn=args.full_port_scan_exclude_cdn,
+            wordlist_path=args.wordlist,
+            wordlist_size=args.wordlist_size,
+            extra_ports=args.ports or None,
+            proxy=args.proxy,
+            resolvers=args.resolvers,
+            rate_limit=args.rate_limit,
+            scope=_build_scope(args),
+            on_progress=on_progress,
+        )
+    finally:
+        if current_spinner[0]:
+            current_spinner[0].stop()
     return apply_filter(result, _build_display_filter(args))
 
 
