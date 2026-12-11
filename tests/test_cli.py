@@ -225,12 +225,37 @@ def test_prepare_dependencies_installs_gowitness_when_screenshots_flag_set(monke
     assert "naabu" not in install_calls
 
 
-def test_main_scan_secrets_rejected_with_targets_file(tmp_path, capsys):
+def test_main_scan_secrets_runs_once_per_target_with_targets_file(monkeypatch, tmp_path):
     p = tmp_path / "targets.txt"
     p.write_text("example.com\nexample.org\n")
-    with pytest.raises(SystemExit):
-        cli.main(["--targets-file", str(p), "--scan-secrets", "--no-autoinstall"])
-    assert "--scan-secrets" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/exhume")
+    calls = []
+
+    def fake_run(cmd):
+        calls.append(cmd)
+        with open(cmd[1], encoding="utf-8") as f:
+            return json.load(f)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    cli.main(["--targets-file", str(p), "--scan-secrets", "--no-autoinstall"])
+    assert len(calls) == 2
+
+
+def test_main_scan_secrets_with_targets_file_ignores_combined_json_out(monkeypatch, tmp_path):
+    """The combined --json-out is a JSON array across every target, not a shape exhume's
+    surface-report detection understands — a batch run must always hand exhume its own
+    single-target temp report instead of pointing it at that combined file."""
+    p = tmp_path / "targets.txt"
+    p.write_text("example.com\nexample.org\n")
+    monkeypatch.setattr(cli, "discover", lambda target, **k: _fake_result(target))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/exhume")
+    out = tmp_path / "all.json"
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd: calls.append(cmd))
+    cli.main(["--targets-file", str(p), "--json-out", str(out), "--scan-secrets", "--no-autoinstall"])
+    assert len(calls) == 2
+    assert all(cmd[1] != str(out) for cmd in calls)
 
 
 def test_main_scan_secrets_hints_when_exhume_missing(monkeypatch, capsys):

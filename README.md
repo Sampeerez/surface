@@ -372,7 +372,10 @@ dark-themed page.
 Feed the JSON straight into [exhume](https://github.com/Sampeerez/exhume)
 (`exhume report.json`) to fetch every live host found here and scan it for exposed secrets —
 leaked `.env`/config files, JS bundles, source maps, backups. Or skip the manual step entirely
-with `--scan-secrets`, which does exactly that in one command (needs exhume installed separately).
+with `--scan-secrets`, which does exactly that in one command (needs exhume installed
+separately). Works with `--targets-file` too — exhume runs once per target in the file, each
+against its own report (the combined `--json-out` array across every target isn't a single
+report exhume can read, so a batch run always hands it a per-target one instead).
 
 <details>
 <summary><b>Development</b></summary>

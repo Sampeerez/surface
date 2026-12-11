@@ -64,8 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="compare against a previous --json-out result (single-target runs only)")
     p.add_argument("--scan-secrets", action="store_true",
                    help="after discovery, scan every live host for exposed secrets via a "
-                        "locally-installed `exhume` (single-target runs only; exhume installs "
-                        "separately — see https://github.com/Sampeerez/exhume)")
+                        "locally-installed `exhume` (also works with --targets-file — runs "
+                        "once per target; exhume installs separately — see "
+                        "https://github.com/Sampeerez/exhume)")
     p.add_argument("--watch", type=int, default=0, metavar="SECONDS",
                    help="continuous monitoring: repeat discovery every SECONDS, printing a diff "
                         "against the previous cycle (Ctrl+C to stop); single-target only")
@@ -481,8 +482,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--diff only supports a single target, not --targets-file")
     if args.html_out and len(targets) > 1:
         parser.error("--html-out only supports a single target, not --targets-file")
-    if args.scan_secrets and len(targets) > 1:
-        parser.error("--scan-secrets only supports a single target, not --targets-file")
     if args.watch and len(targets) > 1:
         parser.error("--watch only supports a single target, not --targets-file")
 
@@ -522,7 +521,15 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"{C.GR}JSON written to {args.json_out}{C.END}")
 
     if args.scan_secrets:
-        _chain_into_exhume(results[0], args.json_out)
+        # The combined --json-out (a JSON array across every target) isn't a single surface
+        # report exhume can consume, so only the single-target case can reuse that file as-is —
+        # a batch run always hands exhume its own per-target temp report instead.
+        reusable_json_out = args.json_out if len(results) == 1 else None
+        for i, result in enumerate(results):
+            if len(results) > 1:
+                eprint(f"\n{C.CY}{C.BOLD}=== --scan-secrets [{i + 1}/{len(results)}] "
+                       f"{result.target} ==={C.END}")
+            _chain_into_exhume(result, reusable_json_out)
     return 0
 
 
